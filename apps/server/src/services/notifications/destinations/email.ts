@@ -11,7 +11,13 @@ import { renderEvent, renderTest, type EventCard, type EventEmailInput } from '@
 import { getNetworkSettings } from '../../settings.js';
 import { resolveEmailBranding } from '../emailBranding.js';
 import { readLogoPng } from '../emailLogo.js';
-import { mediaHeadline, mediaSubtitle, qualityMoves, qualityText } from '../formatters/media.js';
+import {
+  addedEpisodesLine,
+  mediaHeadline,
+  mediaSubtitle,
+  qualityMoves,
+  qualityText,
+} from '../formatters/media.js';
 import { formatPluginUpdateMessage } from '../formatters/pluginUpdate.js';
 import { formatServerUpdateMessage, formatTracearrUpdateMessage } from '../formatters/updates.js';
 import { formatViolationMessage, getSeverityInfo } from '../formatters/violation.js';
@@ -26,7 +32,12 @@ import {
 } from './emailTransport.js';
 import { fitted, ownText, textOf } from './overrides.js';
 import { fetchPoster, posterFilename } from './poster.js';
-import { formatDuration, getMediaDisplay, getUserDisplayName } from './sessionText.js';
+import {
+  formatDuration,
+  getMediaDisplay,
+  getUserDisplayName,
+  nameWithProfile,
+} from './sessionText.js';
 import type { NotificationEvent } from '../events.js';
 import type { MediaAddedContext, MediaUpgradedContext, NotificationPayload } from '../types.js';
 import type { DeliverContext, DestinationType, RenderContext, TestReport } from './types.js';
@@ -97,6 +108,8 @@ async function posterAttachment(
 
 function qualityLines(ctx: MediaAddedContext | MediaUpgradedContext): string[] {
   if (ctx.type === 'media_upgraded') return qualityMoves(ctx).map((m) => `${m.label}: ${m.move}`);
+  // A merged batch's quality is only its lead episode's, which says nothing of the rest.
+  if (ctx.addedEpisodeNumbers !== undefined) return [];
   const video = [
     qualityText('resolution', ctx.to.resolution),
     qualityText('dynamicRange', ctx.to.dynamicRange),
@@ -120,7 +133,9 @@ async function mediaCard(
   return {
     kind: 'media',
     headline: mediaHeadline(ctx),
-    subtitle: mediaSubtitle(ctx) ?? `${ctx.libraryName} on ${ctx.serverName}`,
+    subtitle:
+      (ctx.addedEpisodeNumbers === undefined ? mediaSubtitle(ctx) : addedEpisodesLine(ctx)) ??
+      `${ctx.libraryName} on ${ctx.serverName}`,
     year: ctx.year,
     qualityLines: qualityLines(ctx),
     posterRef: poster ? `cid:${poster.cid}` : null,
@@ -141,7 +156,7 @@ function textFor(payload: NotificationPayload): { title: string; message: string
       const { title, subtitle } = getMediaDisplay(session);
       return textOf(payload, {
         title: 'Stream Started',
-        message: `${getUserDisplayName(session)} started watching ${subtitle ? `${title} - ${subtitle}` : title}`,
+        message: `${nameWithProfile(getUserDisplayName(session), session.nonMainProfile)} started watching ${subtitle ? `${title} - ${subtitle}` : title}`,
       });
     }
     case 'stream_stopped': {
@@ -150,7 +165,7 @@ function textFor(payload: NotificationPayload): { title: string; message: string
       const duration = session.durationMs ? ` (${formatDuration(session.durationMs)})` : '';
       return textOf(payload, {
         title: 'Stream Ended',
-        message: `${getUserDisplayName(session)} finished watching ${subtitle ? `${title} - ${subtitle}` : title}${duration}`,
+        message: `${nameWithProfile(getUserDisplayName(session), session.nonMainProfile)} finished watching ${subtitle ? `${title} - ${subtitle}` : title}${duration}`,
       });
     }
     case 'server_down':

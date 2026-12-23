@@ -163,6 +163,7 @@ describe('parseTofaSession', () => {
         id: 'b1e4c7a2-5d38-4f91-8a6c-2e7f0d3b9c14',
         username: 'morgan',
         profileName: 'Morgan',
+        profileId: 'd2f6a1b8-3c47-4e59-9a0d-7b8c1e4f6a23',
       },
       media: { title: 'The Paper Kite', type: 'movie', durationMs: 5826000, year: 2019 },
       playback: { state: 'playing', positionMs: 162749 },
@@ -332,6 +333,7 @@ describe('parseTofaLiveSession', () => {
       programme_title: 'Evening Report',
       user_id: 'b1e4c7a2-5d38-4f91-8a6c-2e7f0d3b9c14',
       user_name: 'morgan',
+      profile_id: null,
       profile_name: null,
       device_name: 'Living Room TV',
       client_name: 'tofa Android TV',
@@ -390,6 +392,28 @@ describe('parseTofaLibraryItem', () => {
     ]);
   });
 
+  it('floors a zero modified time on a title without a release date', () => {
+    const undated = {
+      ...movie,
+      release_date: null,
+      added_at: null,
+      files: movie.files.map((file) => ({ ...file, file_modified_at: '1970-01-01T00:00:00Z' })),
+    };
+
+    expect(parseTofaLibraryItem(undated).addedAt).toEqual(new Date(Date.UTC(2015, 0, 1)));
+  });
+
+  it('dates a title without files or an added date to its release year, or the floor', () => {
+    const empty = { ...movie, files: [], added_at: null };
+
+    expect(parseTofaLibraryItem({ ...empty, release_date: null }).addedAt).toEqual(
+      new Date(Date.UTC(2015, 0, 1))
+    );
+    expect(parseTofaLibraryItem({ ...empty, release_date: '2019-03-01' }).addedAt).toEqual(
+      new Date(Date.UTC(2019, 0, 1))
+    );
+  });
+
   it('maps a show by its tvdb id, without files of its own', () => {
     const item = parseTofaLibraryItem(show);
 
@@ -423,18 +447,40 @@ describe('parseTofaShowChildren', () => {
     expect(episode?.thumbPath).toBeUndefined();
   });
 
-  it('dates a file by its modified time from the episode air day until tofa saw it', () => {
+  it('dates a file modified before 2015 to the 2015 floor', () => {
     const dated = {
       ...show,
       files: show.files.map((file) => ({ ...file, file_modified_at: '2014-09-26T03:00:00Z' })),
     };
-    const airDay = new Date('2014-09-26T03:00:00Z');
+    const floor = new Date(Date.UTC(2015, 0, 1));
     const { seasons, episodes } = parseTofaShowChildren(dated);
 
-    expect(parseTofaLibraryItem(dated).addedAt).toEqual(airDay);
+    expect(parseTofaLibraryItem(dated).addedAt).toEqual(floor);
     expect([...seasons, ...episodes].map((item) => item.addedAt)).toEqual(
-      Array.from({ length: 4 }, () => airDay)
+      Array.from({ length: 4 }, () => floor)
     );
+  });
+
+  it("dates an episode with no usable file date to its own air year, not its show's", () => {
+    const aired2019 = {
+      ...show,
+      seasons: show.seasons?.map((season) => ({
+        ...season,
+        episodes: season.episodes?.map((episode) => ({ ...episode, air_date: '2019-05-01' })),
+      })),
+      files: show.files.map((file) => ({
+        ...file,
+        file_modified_at: null,
+        created_at: '2010-01-01T00:00:00Z',
+      })),
+    };
+
+    const { episodes } = parseTofaShowChildren(aired2019);
+
+    expect(episodes.map((item) => item.addedAt)).toEqual([
+      new Date(Date.UTC(2019, 0, 1)),
+      new Date(Date.UTC(2019, 0, 1)),
+    ]);
   });
 
   it('dates a file by when tofa saw it when its modified time is missing, before release or later', () => {

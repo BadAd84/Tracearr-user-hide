@@ -9,8 +9,8 @@ import type {
   PlaybackReportingImportResult,
   TautulliImportProgress,
   TautulliImportResult,
-  TofaImportProgress,
-  TofaImportResult,
+  ServerHistoryImportProgress,
+  ServerHistoryImportResult,
   UpdateUserAccessInput,
   UserRole,
   ServerUserWithIdentity,
@@ -40,6 +40,7 @@ import type {
   MyStats,
   MyTopTitlesResponse,
   PlayStats,
+  SeriesMeta,
   DayOfWeekStats,
   HourOfDayStats,
   LocationPeopleResponse,
@@ -111,6 +112,9 @@ import type {
   TranscodeHotspotsResponse,
   DailyBandwidthResponse,
   BandwidthSummary,
+  BandwidthPeakResponse,
+  BandwidthPeakStreams,
+  ConcurrentStreamsPoint,
   // Library statistics types
   LibraryStatsResponse,
   LibraryGrowthResponse,
@@ -344,6 +348,7 @@ function appendHistoryFilterParams(
 ): void {
   if (params.serverUserIds?.length)
     searchParams.set('serverUserIds', params.serverUserIds.join(','));
+  if (params.profileIds?.length) searchParams.set('profileIds', params.profileIds.join(','));
   if (params.serverIds?.length) {
     for (const id of params.serverIds) {
       searchParams.append('serverIds', id);
@@ -382,7 +387,7 @@ export interface BulkViolationParams {
 
 // GET /library/media/:id/history has no shared-package response type yet (its
 // query builder still returns the public v2 snake_case play shape rather than
-// the internal camelCase convention other Task-18-era routes use) - minimal
+// the internal camelCase convention other routes use) - minimal
 // shape only, refine once a dedicated internal history type lands. `user` is
 // typed to match mapHistoryRow's actual serialization (snake_case keys,
 // username already resolved to identity name over server username).
@@ -404,6 +409,7 @@ export interface MediaHistoryPlayEntry {
     thumb_url: string | null;
     avatar_url: string | null;
   };
+  profile: { name: string; thumb_url: string | null; removed: boolean } | null;
   [key: string]: unknown;
 }
 
@@ -1018,7 +1024,10 @@ class ApiClient {
       if (scope) params.set('scope', scope);
       return this.request<UserRangeStats>(`/users/${id}/stats?${params.toString()}`);
     },
-    sessions: (id: string, params?: { page?: number; pageSize?: number; scope?: 'identity' }) => {
+    sessions: (
+      id: string,
+      params?: { page?: number; pageSize?: number; scope?: 'identity'; profileIds?: string[] }
+    ) => {
       return this.request<PaginatedResponse<Session>>(
         `/users/${id}/sessions?${listSearchParams(params ?? {})}`
       );
@@ -1399,13 +1408,13 @@ class ApiClient {
       params.set('page', String(page));
       return this.request<DownloadsStats>(`/stats/downloads?${params.toString()}`);
     },
-    plays: async (timeRange?: StatsTimeRange, serverIds?: string[], groupBy?: PlaysGroupBy) => {
-      const params = this.buildStatsParamsMulti(timeRange ?? { period: 'week' }, serverIds);
-      if (groupBy) params.set('groupBy', groupBy);
-      const response = await this.request<{ data: PlayStats[] }>(
+    playsSeries: (timeRange: StatsTimeRange, serverIds: string[] | undefined) => {
+      const params = this.buildStatsParamsMulti(timeRange, serverIds);
+      params.set('groupBy', 'mediaType');
+      params.set('buckets', 'range');
+      return this.request<{ data: PlayStats[]; meta: SeriesMeta }>(
         `/stats/plays?${params.toString()}`
       );
-      return response.data;
     },
     locations: async (params?: LocationFilterParams) => {
       const query = locationSearchParams(params).toString();
@@ -1495,19 +1504,11 @@ class ApiClient {
       }>(`/stats/top-content?${params.toString()}`);
       return response;
     },
-    concurrent: async (timeRange?: StatsTimeRange, serverIds?: string[]) => {
+    concurrent: (timeRange?: StatsTimeRange, serverIds?: string[]) => {
       const params = this.buildStatsParamsMulti(timeRange ?? { period: 'month' }, serverIds);
-      const response = await this.request<{
-        data: {
-          hour: string;
-          total: number;
-          direct: number;
-          directStream: number;
-          transcode: number;
-          audioTranscode: number;
-        }[];
-      }>(`/stats/concurrent?${params.toString()}`);
-      return response.data;
+      return this.request<{ data: ConcurrentStreamsPoint[]; meta: SeriesMeta }>(
+        `/stats/concurrent?${params.toString()}`
+      );
     },
     engagement: async (
       timeRange?: StatsTimeRange,
@@ -1583,6 +1584,18 @@ class ApiClient {
     bandwidthSummary: async (timeRange?: StatsTimeRange, serverIds?: string[]) => {
       const params = this.buildStatsParamsMulti(timeRange ?? { period: 'month' }, serverIds);
       return this.request<BandwidthSummary>(`/stats/bandwidth/summary?${params.toString()}`);
+    },
+    bandwidthPeak: async (
+      timeRange: StatsTimeRange,
+      serverIds: string[],
+      streams: BandwidthPeakStreams
+    ) => {
+      const params = this.buildStatsParamsMulti(timeRange, serverIds);
+      params.set('streams', streams);
+      const response = await this.request<{ data: BandwidthPeakResponse }>(
+        `/stats/bandwidth/peak?${params.toString()}`
+      );
+      return response.data;
     },
   };
 
@@ -1828,16 +1841,14 @@ class ApiClient {
       params.set('pageSize', String(pageSize));
       return this.request<TopShowsResponse>(`/library/top-shows?${params.toString()}`);
     },
-    codecs: (serverId?: string, libraryId?: string) => {
+    codecs: (serverId?: string) => {
       const params = new URLSearchParams();
       if (serverId) params.set('serverId', serverId);
-      if (libraryId) params.set('libraryId', libraryId);
       return this.request<LibraryCodecsResponse>(`/library/codecs?${params.toString()}`);
     },
-    resolution: (serverId?: string, libraryId?: string) => {
+    resolution: (serverId?: string) => {
       const params = new URLSearchParams();
       if (serverId) params.set('serverId', serverId);
-      if (libraryId) params.set('libraryId', libraryId);
       return this.request<LibraryResolutionResponse>(`/library/resolution?${params.toString()}`);
     },
     status: (serverIds: string[]) => {
@@ -2296,12 +2307,15 @@ class ApiClient {
           method: 'DELETE',
         }),
     },
-    tofa: {
+    serverHistory: {
       start: (serverId: string) =>
-        this.request<{ status: string; jobId?: string; message: string }>('/import/tofa', {
-          method: 'POST',
-          body: JSON.stringify({ serverId }),
-        }),
+        this.request<{ status: string; jobId?: string; message: string }>(
+          '/import/server-history',
+          {
+            method: 'POST',
+            body: JSON.stringify({ serverId }),
+          }
+        ),
       getActive: (serverId: string) =>
         this.request<{
           active: boolean;
@@ -2309,8 +2323,8 @@ class ApiClient {
           state?: string;
           progress?: number | object;
           createdAt?: number;
-          latest: LatestImportStatus<TofaImportProgress, TofaImportResult> | null;
-        }>(`/import/tofa/active/${serverId}`),
+          latest: LatestImportStatus<ServerHistoryImportProgress, ServerHistoryImportResult> | null;
+        }>(`/import/server-history/active/${serverId}`),
     },
   };
 

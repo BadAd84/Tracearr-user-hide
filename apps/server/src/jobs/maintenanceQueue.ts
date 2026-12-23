@@ -38,6 +38,7 @@ import {
   extendHeavyOpsLock,
   isImportWaiting,
   startHeavyOpsLockHeartbeat,
+  getHeavyOpsStatus,
   HEAVY_OPS_WAIT_INTERVAL_MS,
   type HeavyOpsLockHolder,
 } from './heavyOpsLock.js';
@@ -55,10 +56,19 @@ import {
   perResolutionBucket,
   resolutionRankSql,
 } from '../utils/resolutionBuckets.js';
+import { flooredLibraryDay } from '../utils/libraryDates.js';
+import {
+  LIBRARY_SNAPSHOT_WINDOW_DAYS,
+  dropChunksInWindows,
+  hasPreFloorLibraryHistory,
+  scheduleLibrarySnapshotRetention,
+  trimPreFloorLibraryHistory,
+} from '../db/librarySnapshotChunks.js';
 import { getCacheService, getPubSubService } from '../services/cache.js';
-import { getSetting, setSetting } from '../services/settings.js';
+import { getSetting, getSettings, setSetting } from '../services/settings.js';
 import { recomputeAllIdentityDates } from '../services/userService.js';
 import {
+  LIBRARY_SNAPSHOT_RETENTION_DAYS,
   rebuildTimescaleViews,
   safeFullRefreshAllAggregates,
   safeFullRefreshAggregate,
@@ -77,11 +87,22 @@ import {
 } from './sessionIdentityBackfill.js';
 import { runImportDuplicateCleanupWalk } from './importDuplicateCleanup.js';
 import {
+  IMPORTED_HISTORY_LINK_WRITES,
   importedHistoryLinkDeps,
   runImportedHistoryLinkingWalk,
   type ImportedHistoryLinkDeps,
 } from './importedHistoryLinking.js';
 import { runServerLocationSyncWalk } from './serverLocationSync.js';
+import {
+  IMPORTED_LINK_REPAIR_VERSION,
+  IMPORTED_LINK_REPAIR_WRITES,
+  hasRepairWork,
+  heldRepairServers,
+  runImportedLinkRepair,
+  type RepairCount,
+} from './importedLinkRepair.js';
+import { linkTofaPlayProfiles } from './tofaProfileBackfill.js';
+import { invalidateLibraryCaches } from './librarySyncQueue.js';
 import {
   PROGRESS_COLUMNS,
   walkFixImportedProgress,
@@ -114,6 +135,9 @@ function getMaintenanceJobDescription(type: MaintenanceJobType): string {
     remove_import_duplicates: 'Import duplicate cleanup',
     link_imported_history: 'Imported history linking',
     sync_server_locations: 'Server location sync',
+    backfill_tofa_profiles: 'tofa profile backfill',
+    repair_imported_links: 'Imported Plex link repair',
+    trim_pre_floor_library_history: 'Pre-2015 library history trim',
   };
   return descriptions[type] || type;
 }
@@ -125,8 +149,10 @@ export interface MaintenanceJobData {
   options?: {
     /** For rebuild_timescale_views: refresh all historical data (slow but complete) */
     fullRefresh?: boolean;
-    /** For link_imported_history and sync_server_locations: 'auto' when the server enqueued it; missing means manual */
+    /** For link_imported_history, sync_server_locations and repair_imported_links: 'auto' when the server enqueued it; missing means manual */
     trigger?: 'manual' | 'auto';
+    /** For backfill_tofa_profiles: the server whose plays to link */
+    serverId?: string;
   };
   /** backfill_library_snapshots that gave the lock to an import: its snapshots are written */
   backfillResume?: SnapshotBackfillResume;
@@ -382,6 +408,7 @@ export function startMaintenanceWorker(): void {
 
   maintenanceWorker.on('completed', () => {
     void checkServerLocationSync();
+    void checkImportedLinkRepair();
   });
 
   maintenanceWorker.on('error', (error) => {
@@ -428,6 +455,12 @@ async function processMaintenanceJob(job: Job<MaintenanceJobData>): Promise<Main
       return runImportedHistoryLinking(job, await importedHistoryLinkDeps(job.data.options));
     case 'sync_server_locations':
       return processSyncServerLocationsJob(job);
+    case 'backfill_tofa_profiles':
+      return processBackfillTofaProfilesJob(job);
+    case 'repair_imported_links':
+      return processImportedLinkRepairJob(job);
+    case 'trim_pre_floor_library_history':
+      return processTrimPreFloorLibraryHistoryJob(job);
     default:
       throw new Error(`Unknown maintenance job type: ${job.data.type}`);
   }
@@ -705,6 +738,168 @@ async function processSyncServerLocationsJob(
   });
 }
 
+/** Publishes a job that found nothing to do as complete and returns its empty result */
+async function completeWithNothingToDo(
+  type: MaintenanceJobType,
+  message: string
+): Promise<MaintenanceJobResult> {
+  const now = new Date().toISOString();
+  activeJobProgress = {
+    type,
+    status: 'complete',
+    totalRecords: 0,
+    processedRecords: 0,
+    updatedRecords: 0,
+    skippedRecords: 0,
+    errorRecords: 0,
+    message,
+    startedAt: now,
+    completedAt: now,
+  };
+  await getPubSubService()?.publish(WS_EVENTS.MAINTENANCE_PROGRESS, activeJobProgress);
+  activeJobProgress = null;
+  return {
+    success: true,
+    type,
+    processed: 0,
+    updated: 0,
+    skipped: 0,
+    errors: 0,
+    durationMs: 0,
+    message,
+  };
+}
+
+/**
+ * Links a tofa server's plays stored without a profile to their profiles, once per server. The
+ * user sync queues it for a server not yet done.
+ */
+export async function processBackfillTofaProfilesJob(
+  job: Job<MaintenanceJobData>
+): Promise<MaintenanceJobResult> {
+  const serverId = job.data.options?.serverId;
+  if (!serverId) throw new UnrecoverableError('backfill_tofa_profiles needs a server');
+  const done = await getSetting('profileBackfillDoneServers');
+  // Two syncs can each queue the job before the first run marks the server done
+  if (done.includes(serverId)) {
+    return completeWithNothingToDo(
+      'backfill_tofa_profiles',
+      'Profiles already linked on this server'
+    );
+  }
+  let result: MaintenanceJobResult;
+  try {
+    result = await runSessionMaintenanceWalk(job, {
+      type: 'backfill_tofa_profiles',
+      startMessage: 'Linking tofa plays to their profiles...',
+      progressMessage: (total) => `Linked ${total.toLocaleString()} plays to their profiles...`,
+      completeMessage: (total) =>
+        `Completed! Linked ${total.toLocaleString()} plays to their profiles`,
+      resultMessage: (total) => `Linked ${total} plays to their profiles`,
+      failurePrefix: 'Profile backfill skipped',
+      totalCountsUpdates: true,
+      writes: ['profile_id'],
+      walk: async (onBatch) => ({
+        total: await linkTofaPlayProfiles(serverId, onBatch),
+        failedRanges: [],
+        details: '',
+      }),
+    });
+  } catch (error) {
+    await getSetting('profileBackfillFailedRuns')
+      .then((failedRuns) =>
+        setSetting('profileBackfillFailedRuns', {
+          ...failedRuns,
+          [serverId]: (failedRuns[serverId] ?? 0) + 1,
+        })
+      )
+      .catch((err: unknown) =>
+        console.error('[Maintenance] Could not count the failed profile backfill:', err)
+      );
+    throw error;
+  }
+  await setSetting('profileBackfillDoneServers', [...done, serverId]);
+  return result;
+}
+
+async function updateImportedLinkRepair(
+  patch: Partial<Awaited<ReturnType<typeof getSetting<'importedLinkRepair'>>>>
+): Promise<void> {
+  await setSetting('importedLinkRepair', { ...(await getSetting('importedLinkRepair')), ...patch });
+}
+
+/**
+ * Unlinks imported Plex plays whose link disagrees with their own fields and links them again
+ * through the import resolver. An automatic run leaves servers the breaker trips untouched and
+ * records them; a manual run repairs every server. The oldest play a run unlinked is kept in
+ * the setting as the aggregate refresh start until a refresh from it succeeds, so a run that
+ * stopped after unlinking is refreshed by the next one.
+ */
+export async function processImportedLinkRepairJob(
+  job: Job<MaintenanceJobData>
+): Promise<MaintenanceJobResult> {
+  const auto = job.data.options?.trigger === 'auto';
+  const state = await getSetting('importedLinkRepair');
+  // Counted at the start, so a run killed before it could fail still counts toward the cap.
+  const attempts = state.attemptsResetFor < IMPORTED_LINK_REPAIR_VERSION ? 0 : state.autoAttempts;
+  if (auto || state.attemptsResetFor < IMPORTED_LINK_REPAIR_VERSION) {
+    await updateImportedLinkRepair({
+      autoAttempts: attempts + (auto ? 1 : 0),
+      attemptsResetFor: IMPORTED_LINK_REPAIR_VERSION,
+    });
+  }
+  // Checked before the walk, which pauses compression even when it has nothing to read.
+  if (state.refreshFrom === null && !(await hasRepairWork())) {
+    await updateImportedLinkRepair({ version: IMPORTED_LINK_REPAIR_VERSION, breaker: null });
+    return completeWithNothingToDo('repair_imported_links', 'No imported Plex links to repair');
+  }
+  let tripped: RepairCount[] = [];
+  const result = await runSessionMaintenanceWalk(job, {
+    type: 'repair_imported_links',
+    startMessage: 'Repairing imported Plex links...',
+    progressMessage: (total) => `Repaired ${total.toLocaleString()} imported play links...`,
+    completeMessage: (_total, details) => `Completed! ${details}`,
+    resultMessage: (_total, details) => details,
+    failurePrefix: 'Imported link repair skipped',
+    totalCountsUpdates: true,
+    writes: IMPORTED_LINK_REPAIR_WRITES,
+    walk: async (onBatch, onCommit) => {
+      let stored = state.refreshFrom ? new Date(state.refreshFrom) : null;
+      onCommit(stored);
+      const repair = await runImportedLinkRepair({
+        skipBreaker: !auto,
+        onBatch,
+        onCommit,
+        beforeUnlink: async (oldest) => {
+          const start = new Date(oldest);
+          if (stored && stored <= start) return;
+          stored = start;
+          await updateImportedLinkRepair({ refreshFrom: start.toISOString() });
+        },
+      });
+      tripped = repair.trippedServers;
+      const unlinked = repair.unlinked + repair.foldUnlinked;
+      const held = tripped.length > 0 ? `, held ${tripped.length} server(s)` : '';
+      return {
+        total: unlinked + repair.relinked,
+        failedRanges: repair.failedRanges,
+        details: `Unlinked ${unlinked} imported plays and linked ${repair.relinked} again${held}`,
+      };
+    },
+  });
+  for (const server of tripped) {
+    console.warn(
+      `[Maintenance] Imported link repair held server ${server.serverId}: ${server.candidates} of ${server.linked} imported plays look linked to the wrong media`
+    );
+  }
+  await updateImportedLinkRepair({
+    version: IMPORTED_LINK_REPAIR_VERSION,
+    refreshFrom: null,
+    breaker: tripped.length > 0 ? { at: new Date().toISOString(), servers: tripped } : null,
+  });
+  return result;
+}
+
 /**
  * Delete imported sessions that duplicate a tracked play without losing anything.
  * Manual only: never enqueued automatically.
@@ -741,6 +936,7 @@ export async function runImportedHistoryLinking(
     resultMessage: (_total, details) => details,
     failurePrefix: 'Imported history linking skipped',
     totalCountsUpdates: true,
+    writes: IMPORTED_HISTORY_LINK_WRITES,
     walk: (onBatch, onCommit) => runImportedHistoryLinkingWalk({ ...deps, onBatch, onCommit }),
   });
 }
@@ -1196,6 +1392,38 @@ async function processBackfillUserDatesJob(
   }
 }
 
+type LibraryBackfillSpan = {
+  server_id: string;
+  library_id: string;
+  start_date: string;
+  end_date: string;
+  item_count: string;
+};
+
+/**
+ * Every server+library with its backfill date range. Only items with a valid
+ * file_size count (consistent with INVALID_SNAPSHOT_CONDITION, which deletes
+ * snapshots with total_size=0); otherwise backfill would create snapshots for
+ * items without file_size, cleanup would delete them, and the next check would
+ * trigger backfill again.
+ */
+export async function libraryBackfillSpans(): Promise<LibraryBackfillSpan[]> {
+  const result = await db.execute(sql`
+    SELECT
+      server_id,
+      library_id,
+      ${flooredLibraryDay(sql`MIN(created_at)::date`)} AS start_date,
+      CURRENT_DATE AS end_date,
+      COUNT(*) AS item_count
+    FROM library_items
+    WHERE created_at IS NOT NULL
+      AND removed_at IS NULL
+      AND ${VALID_LIBRARY_ITEM_CONDITION}
+    GROUP BY server_id, library_id
+  `);
+  return result.rows as LibraryBackfillSpan[];
+}
+
 /**
  * Backfill library snapshots from library_items.created_at
  *
@@ -1256,32 +1484,7 @@ export async function processBackfillLibrarySnapshotsJob(
     await extendJobLock(job);
     await extendHeavyOpsLock(job.id!);
 
-    // Get all server+library combinations with their date ranges
-    // Only consider items with valid file_size (consistent with INVALID_SNAPSHOT_CONDITION
-    // which deletes snapshots with total_size=0). This prevents an infinite loop where
-    // backfill creates snapshots for items without file_size, cleanup deletes them,
-    // and the next check triggers backfill again.
-    const librariesResult = await db.execute(sql`
-      SELECT
-        server_id,
-        library_id,
-        MIN(created_at)::date AS start_date,
-        CURRENT_DATE AS end_date,
-        COUNT(*) AS item_count
-      FROM library_items
-      WHERE created_at IS NOT NULL
-        AND removed_at IS NULL
-        AND ${VALID_LIBRARY_ITEM_CONDITION}
-      GROUP BY server_id, library_id
-    `);
-
-    const libraries = librariesResult.rows as Array<{
-      server_id: string;
-      library_id: string;
-      start_date: string;
-      end_date: string;
-      item_count: string;
-    }>;
+    const libraries = await libraryBackfillSpans();
 
     if (libraries.length === 0) {
       activeJobProgress.status = 'complete';
@@ -1364,7 +1567,7 @@ export async function processBackfillLibrarySnapshotsJob(
               -- limit of reconstruction.
               SELECT
                 li.id,
-                DATE(li.created_at) AS day,
+                ${flooredLibraryDay(sql`DATE(li.created_at)`)} AS day,
                 li.file_size,
                 li.media_type,
                 ${bucketMembershipColumns('v.video_resolution')},
@@ -1825,12 +2028,6 @@ async function processCleanupOldChunksJob(
   const startTime = Date.now();
   const pubSubService = getPubSubService();
 
-  // 90 days retention for raw snapshots - matches TimescaleDB automatic retention policy.
-  // Aggregates (library_stats_daily) preserve summarized history indefinitely.
-  const RETENTION_DAYS = 90;
-  // Drop chunks in small batches to avoid lock exhaustion
-  const BATCH_INTERVAL_DAYS = 30;
-
   // Initialize progress
   activeJobProgress = {
     type: 'cleanup_old_chunks',
@@ -1863,7 +2060,7 @@ async function processCleanupOldChunksJob(
       SELECT COUNT(*) as count
       FROM timescaledb_information.chunks
       WHERE hypertable_name = 'library_snapshots'
-        AND range_end < NOW() - INTERVAL '90 days'
+        AND range_end < NOW() - make_interval(days => ${LIBRARY_SNAPSHOT_RETENTION_DAYS})
     `);
 
     const totalChunks = Number((countResult.rows[0] as { count: string })?.count ?? 0);
@@ -1901,7 +2098,7 @@ async function processCleanupOldChunksJob(
 
     // Calculate the cutoff date (retention period from now)
     const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - RETENTION_DAYS);
+    cutoffDate.setDate(cutoffDate.getDate() - LIBRARY_SNAPSHOT_RETENTION_DAYS);
 
     // Get the oldest chunk date
     const oldestResult = await db.execute(sql`
@@ -1936,66 +2133,33 @@ async function processCleanupOldChunksJob(
     activeJobProgress.message = `Dropping ${totalChunks} old chunks...`;
     await publishProgress();
 
-    let totalDropped = 0;
-    let totalErrors = 0;
-    let currentDate = new Date(oldestDate);
-
-    // Process in batches by date range
-    while (currentDate < cutoffDate) {
-      const batchEnd = new Date(currentDate);
-      batchEnd.setDate(batchEnd.getDate() + BATCH_INTERVAL_DAYS);
-
-      // Don't go past the cutoff
-      if (batchEnd > cutoffDate) {
-        batchEnd.setTime(cutoffDate.getTime());
-      }
-
-      try {
-        // Drop chunks in this date range
-        const dropResult = await db.execute(sql`
-          SELECT drop_chunks(
-            'library_snapshots',
-            older_than => ${batchEnd.toISOString()}::timestamptz,
-            newer_than => ${currentDate.toISOString()}::timestamptz
-          )
-        `);
-
-        // Count dropped chunks from result
-        const droppedCount = dropResult.rowCount ?? 0;
-        totalDropped += droppedCount;
-
-        activeJobProgress.processedRecords = totalDropped;
-        activeJobProgress.updatedRecords = totalDropped;
-        activeJobProgress.message = `Dropped ${totalDropped} of ~${totalChunks} chunks (processing ${currentDate.toISOString().split('T')[0]} to ${batchEnd.toISOString().split('T')[0]})...`;
-
-        const percent = Math.min(100, Math.round((totalDropped / totalChunks) * 100));
-        await job.updateProgress(percent);
-        await publishProgress();
-      } catch (error) {
-        console.error(
-          `[Maintenance] Error dropping chunks for ${currentDate.toISOString()} to ${batchEnd.toISOString()}:`,
-          error
-        );
-        totalErrors++;
-        activeJobProgress.errorRecords = totalErrors;
-
-        // If we get lock errors, try smaller batches or abort
-        if (error instanceof Error && error.message.includes('shared memory')) {
-          activeJobProgress.message = `Lock exhaustion at ${currentDate.toISOString().split('T')[0]}. Try increasing max_locks_per_transaction.`;
-          break;
+    let batchStart = oldestDate;
+    let errorsSeen = 0;
+    const { dropped: totalDropped, errors: totalErrors } = await dropChunksInWindows(
+      'library_snapshots',
+      LIBRARY_SNAPSHOT_WINDOW_DAYS,
+      oldestDate,
+      cutoffDate,
+      async (droppedSoFar, batchEnd, errorsSoFar) => {
+        if (errorsSoFar > errorsSeen) {
+          errorsSeen = errorsSoFar;
+          if (activeJobProgress) activeJobProgress.errorRecords = errorsSoFar;
+        } else {
+          if (activeJobProgress) {
+            activeJobProgress.processedRecords = droppedSoFar;
+            activeJobProgress.updatedRecords = droppedSoFar;
+            activeJobProgress.message = `Dropped ${droppedSoFar} of ~${totalChunks} chunks (processing ${batchStart.toISOString().split('T')[0]} to ${batchEnd.toISOString().split('T')[0]})...`;
+          }
+          await job.updateProgress(Math.min(100, Math.round((droppedSoFar / totalChunks) * 100)));
+          await publishProgress();
         }
+        // Fails fast if the lock is lost
+        await extendJobLock(job);
+        if (job.id) await extendHeavyOpsLock(job.id);
+        batchStart = batchEnd;
       }
-
-      // Extend locks after each batch - fails fast if lock is lost
-      await extendJobLock(job);
-      await extendHeavyOpsLock(job.id!);
-
-      // Move to next batch
-      currentDate = new Date(batchEnd);
-
-      // Small delay between batches to let other operations through
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+    );
+    activeJobProgress.errorRecords = totalErrors;
 
     const durationMs = Date.now() - startTime;
     const combinedDropped = totalDropped + emptySessions.dropped;
@@ -2272,6 +2436,101 @@ export async function seedSnapshotsNormalizedAt(): Promise<void> {
 }
 
 /**
+ * One-time drop of library history before the 2015 date floor, which items
+ * dated 1970 filled with one snapshot chunk per day. The marker is set only
+ * when every drop and refresh succeeded and nothing before the floor remains,
+ * so a failed run is queued again at the next boot or library sync; re-runs
+ * only resume retention.
+ */
+export async function processTrimPreFloorLibraryHistoryJob(
+  job: Job<MaintenanceJobData>
+): Promise<MaintenanceJobResult> {
+  const type = 'trim_pre_floor_library_history';
+  if ((await getSetting('libraryHistoryFlooredAt')) !== null) {
+    await scheduleLibrarySnapshotRetention(true);
+    return completeWithNothingToDo(type, 'Library history already trimmed to 2015');
+  }
+  const startTime = Date.now();
+  const pubSubService = getPubSubService();
+  activeJobProgress = {
+    type,
+    status: 'running',
+    totalRecords: 0,
+    processedRecords: 0,
+    updatedRecords: 0,
+    skippedRecords: 0,
+    errorRecords: 0,
+    message: 'Dropping library history before 2015...',
+    startedAt: new Date().toISOString(),
+  };
+  await pubSubService?.publish(WS_EVENTS.MAINTENANCE_PROGRESS, activeJobProgress);
+
+  const { dropped, errors, refreshFailures } = await trimPreFloorLibraryHistory(
+    async (droppedSoFar) => {
+      if (activeJobProgress) {
+        activeJobProgress.processedRecords = droppedSoFar;
+        activeJobProgress.updatedRecords = droppedSoFar;
+        activeJobProgress.message = `Dropped ${droppedSoFar} old library history chunks...`;
+        await pubSubService?.publish(WS_EVENTS.MAINTENANCE_PROGRESS, activeJobProgress);
+      }
+      await extendJobLock(job);
+      if (job.id) await extendHeavyOpsLock(job.id);
+    }
+  );
+
+  const stepsSucceeded = errors === 0 && refreshFailures === 0;
+  const remains = stepsSucceeded && (await hasPreFloorLibraryHistory());
+  const success = stepsSucceeded && !remains;
+  if (success) {
+    await setSetting('libraryHistoryFlooredAt', new Date().toISOString());
+    await invalidateLibraryCaches();
+  }
+  const retry = 'it runs again at the next start or library sync';
+  const message = success
+    ? `Trimmed library history to 2015, dropping ${dropped} old chunks`
+    : remains
+      ? `Dropped ${dropped} old library history chunks, but history before 2015 remains; ${retry}`
+      : `Dropped ${dropped} old library history chunks with ${errors} drop error(s) and ${refreshFailures} failed refresh batch(es); ${retry}`;
+  activeJobProgress.status = success ? 'complete' : 'error';
+  activeJobProgress.errorRecords = errors + refreshFailures;
+  activeJobProgress.message = message;
+  activeJobProgress.completedAt = new Date().toISOString();
+  await pubSubService?.publish(WS_EVENTS.MAINTENANCE_PROGRESS, activeJobProgress);
+  activeJobProgress = null;
+
+  return {
+    success,
+    type,
+    processed: dropped,
+    updated: dropped,
+    skipped: 0,
+    errors: errors + refreshFailures,
+    durationMs: Date.now() - startTime,
+    message,
+  };
+}
+
+/**
+ * Queues the trim once per install; a database with nothing before the floor is
+ * stamped instead. Retention is paused from the check on, so a trim waiting in
+ * the queue is not overtaken by the policy's single large drop.
+ */
+export async function enqueueLibraryHistoryTrimIfNeeded(): Promise<boolean> {
+  if ((await getSetting('libraryHistoryFlooredAt')) !== null) return false;
+  if (await hasPreFloorLibraryHistory()) {
+    await scheduleLibrarySnapshotRetention(false);
+    // A trim finishing between the two checks resumed retention before this pause
+    if (await hasPreFloorLibraryHistory()) {
+      const jobId = await maybeEnqueueMaintenanceJob('trim_pre_floor_library_history', 'system');
+      return jobId !== null;
+    }
+  }
+  await scheduleLibrarySnapshotRetention(true);
+  await setSetting('libraryHistoryFlooredAt', new Date().toISOString());
+  return false;
+}
+
+/**
  * Enqueue unless a maintenance job is already pending - the queue is
  * deliberately single-flight. Returns null when busy (or when the queue isn't
  * up), for automated callers that treat "already covered" as success.
@@ -2316,6 +2575,72 @@ export async function enqueueServerLocationSyncIfBehind(): Promise<boolean> {
     { attempts: 1 }
   );
   return jobId !== null;
+}
+
+const MAX_AUTO_IMPORTED_LINK_REPAIRS = 5;
+
+let heldServersLogged = false;
+
+/**
+ * Queues the imported link repair when its version is behind, unless automatic runs for this
+ * version started the capped number of times without one finishing. The first call in a process
+ * logs the servers the last automatic run held back.
+ */
+export async function enqueueImportedLinkRepairIfBehind(): Promise<boolean> {
+  const held = heldServersLogged ? [] : await heldRepairServers();
+  heldServersLogged = true;
+  for (const server of held) {
+    console.warn(
+      `[Maintenance] Imported link repair is holding ${server.serverName}: ${server.candidates} of ${server.linked} imported plays look linked to the wrong media. Run Repair Imported Plex Links to repair them.`
+    );
+  }
+  const state = await getSetting('importedLinkRepair');
+  const attempts = state.attemptsResetFor < IMPORTED_LINK_REPAIR_VERSION ? 0 : state.autoAttempts;
+  if (state.version >= IMPORTED_LINK_REPAIR_VERSION || attempts >= MAX_AUTO_IMPORTED_LINK_REPAIRS) {
+    return false;
+  }
+  // One attempt, so the cap counts automatic runs, not BullMQ retries
+  const jobId = await maybeEnqueueMaintenanceJob(
+    'repair_imported_links',
+    'system',
+    { trigger: 'auto' },
+    { attempts: 1 }
+  );
+  return jobId !== null;
+}
+
+const MAX_AUTO_PROFILE_BACKFILL_RUNS = 5;
+
+/**
+ * Queues the tofa profile backfill for a server not yet done, unless it has failed the capped
+ * number of runs or a heavy job holds the lock.
+ */
+export async function enqueueTofaProfileBackfillIfNeeded(serverId: string): Promise<void> {
+  const { profileBackfillDoneServers, profileBackfillFailedRuns } = await getSettings([
+    'profileBackfillDoneServers',
+    'profileBackfillFailedRuns',
+  ]);
+  if (
+    profileBackfillDoneServers.includes(serverId) ||
+    (profileBackfillFailedRuns[serverId] ?? 0) >= MAX_AUTO_PROFILE_BACKFILL_RUNS ||
+    (await getHeavyOpsStatus())
+  ) {
+    return;
+  }
+  // One attempt, so the cap counts syncs that queued it, not BullMQ retries
+  await maybeEnqueueMaintenanceJob(
+    'backfill_tofa_profiles',
+    'system',
+    { serverId },
+    { attempts: 1 }
+  );
+}
+
+function checkImportedLinkRepair(): Promise<void> {
+  return enqueueImportedLinkRepairIfBehind().then(
+    () => undefined,
+    (err: unknown) => console.error('[Maintenance] Imported link repair check failed:', err)
+  );
 }
 
 function checkServerLocationSync(): Promise<void> {
