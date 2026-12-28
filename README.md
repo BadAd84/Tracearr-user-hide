@@ -46,7 +46,7 @@ Screenshots and the feature tour are at [tracearr.com](https://tracearr.com), th
 
 ## What It Does
 
-**Multi-Server Dashboard** - Connect Plex, Jellyfin, Emby, tofa, and Silo to a single interface. Active streams, server health, and per-server CPU and memory charts sit on one page. Plex, tofa, and Silo report their own numbers; Jellyfin and Emby report theirs through the [Tracearr SSE plugin](https://github.com/Tracearr/Media-Server-SSE). Plex is the only one that measures its own bandwidth, so only a Plex server gets a bandwidth chart.
+**Multi-Server Dashboard** - Connect Plex, Jellyfin, Emby, tofa, and Silo to a single interface. Active streams, server health, and per-server CPU and memory charts sit on one page. Plex, tofa, and Silo report their own numbers; Jellyfin and Emby report theirs through the [Tracearr SSE plugin](https://github.com/Tracearr/Media-Server-SSE). Plex and Silo count the bytes they stream, so those two get a bandwidth chart as well.
 
 **Session Tracking** - Complete session history: who watched what, when, where, and on what device. Every stream includes geolocation data with ASN, continent, and postal code.
 
@@ -65,13 +65,13 @@ Screenshots and the feature tour are at [tracearr.com](https://tracearr.com), th
 
 **Live TV & Music** - Track live TV sessions and music playback alongside movies and shows.
 
-**Stream Map** - Where your streams come from, on a world map you host yourself. The vector basemap ships inside the container, so there are no tile keys and no requests to a third-party tile service. Give a server a location and its local network plays show there too.
+**Stream Map** - Where your streams come from, on a world map you host yourself. The vector basemap ships inside the container, so there are no tile keys and no requests to a third-party tile service, and a finer one is a single download in Settings. Give a server a location and its local network plays show there too.
 
-**Automations** - A trigger fires, conditions decide whether it matters, actions run. Eighteen triggers cover sessions, accounts, library changes, server health, update availability, and newsletter results. Actions send a notification, adjust trust, message the client, or stop the stream, and an `if` action branches on conditions. Twenty-two templates ship built in, among them impossible travel, too many streams at once, simultaneous locations, device velocity, geo restrictions, account inactivity, no 4K transcodes, and stop paused streams. Any automation exports to a share code another instance can paste in.
+**Automations** - A trigger fires, conditions decide whether it matters, actions run. Twenty-one triggers cover sessions, accounts, library changes, server health, update availability, and newsletter results. Actions send a notification, adjust trust, message the client, or stop the stream, and an `if` action branches on conditions. Twenty-four templates ship built in, among them impossible travel, too many streams at once, simultaneous locations, device velocity, geo restrictions, account inactivity, no 4K transcodes, and stop paused streams. Any automation exports to a share code another instance can paste in.
 
 **Trust Scores** - Every account starts at 100. Violations lower it, an automation can adjust, set, or reset it, and an identity's score is the lowest of its active accounts.
 
-**Destinations** - Discord, generic JSON webhook, ntfy, Gotify, Apprise, Pushover, email over SMTP, mobile push, and a toast in the web UI.
+**Destinations** - Discord, generic JSON webhook, ntfy, Gotify, Apprise, Pushover, Telegram, email over SMTP, mobile push, and a toast in the web UI.
 
 **Newsletters** - Mail your members what was added: movies, shows with their new seasons, albums, and optionally what got watched most. Per server, on a daily, weekly, monthly, or cron schedule, with a window that picks up where the last email stopped. Addresses come from a contact email you set, their Tracearr login, or their Plex account. Every email carries an unsubscribe link and a view-in-browser link, and each send lands in a history tab with per-recipient status and retry.
 
@@ -161,7 +161,7 @@ docker pull ghcr.io/connorgallopo/tracearr:nightly
 
 ```bash
 docker logs tracearr          # Application logs
-docker logs tracearr-postgres # Database logs
+docker logs tracearr-db       # Database logs
 docker logs tracearr-redis    # Cache logs
 ```
 
@@ -199,7 +199,7 @@ cp .env.example .env
 # Run migrations
 pnpm --filter @tracearr/server db:migrate
 
-# Build the stream map basemap (about 550 MB, once)
+# Download the stream map basemap (182 MB, once)
 pnpm basemap
 
 # Start dev servers
@@ -227,7 +227,7 @@ Frontend runs at `localhost:5173`, API at `localhost:3000`.
 
 **Fastify** over Express because it's measurably faster and schema validation catches bad requests before they hit handlers.
 
-**MapLibre with a bundled PMTiles basemap** replaces the old raster tiles. The archive is a zoom 8 extract of the Protomaps planet build, made at image build time by `scripts/fetch-basemap.sh`, and ships in the image, so the map works on an instance with no outbound internet access.
+**MapLibre with a bundled PMTiles basemap** replaces the old raster tiles. The image ships a zoom 7 extract of the Protomaps planet build, so the map works on an instance with no outbound internet access. The zoom 8 extract (540 MB) is a download the server makes from a GitHub release. `scripts/make-basemaps.sh` makes both files, and `apps/server/src/services/basemapPin.json` pins the release, sizes and checksums that the image build and the server accept.
 
 **SSE for instant sessions** - Plex streams session updates in real-time via Server-Sent Events, so streams appear the moment they start. Jellyfin and Emby get the same through the [Tracearr SSE plugin](https://github.com/Tracearr/Media-Server-SSE); without it they fall back to polling. tofa and Silo send session changes over their own sockets, so they need no plugin.
 
@@ -260,9 +260,9 @@ Or [open an issue](https://github.com/connorgallopo/Tracearr/issues) on GitHub.
 
 ## Contributing
 
-Every change starts as an issue or a [Discussion](https://github.com/connorgallopo/Tracearr/discussions) before any code is written. A maintainer labels it `planned`, vouches for your account with `!vouch`, and only then does a pull request stay open. A PR with no agreed issue behind it is closed regardless of the code, and so is one from an unvouched account. Documentation-only fixes are the one exception to the discussion step.
+Pull requests are closed for now. Bug reports and feature requests are welcome, and if you want to build something yourself, open a [Discussion](https://github.com/connorgallopo/Tracearr/discussions) that proposes the architecture and a plan.
 
-AI tools are fine to use; you still have to be able to explain and change every line, and significant AI usage goes in the PR template. Submissions from autonomous agents are closed. [CONTRIBUTING.md](CONTRIBUTING.md) has the full rules, the PR checklist, and the testing commands.
+[CONTRIBUTING.md](CONTRIBUTING.md) has the details, the rules on AI-assisted code, and the testing commands.
 
 ### Development with VS Code
 
@@ -276,15 +276,15 @@ Run `pnpm dev` in a terminal to start both apps, then use the "Debug All" config
 
 - [x] Multi-server Plex, Jellyfin, Emby, tofa, and Silo support
 - [x] Session tracking with full history
-- [x] Automations: triggers, conditions, actions, and 22 built-in templates
+- [x] Automations: triggers, conditions, actions, and 24 built-in templates
 - [x] Share codes for exporting and importing an automation
-- [x] Nine destination kinds, including email over SMTP and mobile push
+- [x] Ten destination kinds, including email over SMTP and mobile push
 - [x] Newsletters with schedules, per-recipient send history, and unsubscribe
 - [x] Cross-server identities with merge, split, and worst-account trust
 - [x] Media catalog: overview, browse, genres, quality, storage, watch
 - [x] Real-time WebSocket updates
 - [x] SSE for instant session detection (Plex built-in, Jellyfin/Emby via plugin, tofa and Silo over their own sockets)
-- [x] Live server CPU and memory charts, and bandwidth charts for Plex
+- [x] Live server CPU and memory charts, and bandwidth charts for Plex and Silo
 - [x] Self-hosted stream map (MapLibre + PMTiles, no tile keys)
 - [x] Trust scores
 - [x] Tautulli, Jellystat, Playback Reporting, tofa, and Silo history import

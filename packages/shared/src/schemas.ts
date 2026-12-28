@@ -842,6 +842,8 @@ export const peopleQuerySchema = dayWindowQuerySchema
     page: paginationSchema.shape.page,
     pageSize: paginationSchema.shape.pageSize,
     search: z.string().trim().min(1).max(100).optional(),
+    /** False skips counting requests: every row then carries 0 for both request fields. */
+    includeRequests: booleanStringSchema.default(true),
   })
   .refine(dateValidationRefinements.startNotAfterEnd.refinement, {
     message: dateValidationRefinements.startNotAfterEnd.message,
@@ -993,6 +995,7 @@ export const updateSettingsSchema = z.object({
   memberServerActivity: z.boolean().optional(),
   // Admins and members sign in only through SSO
   memberSsoOnly: z.boolean().optional(),
+  mapDetail: z.enum(['standard', 'full']).optional(),
 });
 
 // ============================================================================
@@ -1410,6 +1413,7 @@ export const libraryWatchQuerySchema = withCustomWindow(
     libraryId: z.string().optional(),
     period: z.enum(['7d', '30d', '90d', '1y', 'all']).default('30d'),
     ...customWindowFields,
+    timezone: timezoneSchema,
   })
 );
 
@@ -1461,6 +1465,7 @@ export const topContentQuerySchema = withCustomWindow(
     serverIds: serverIdsQuerySchema,
     period: z.enum(['7d', '30d', '90d', '1y', 'all']).default('30d'),
     ...customWindowFields,
+    timezone: timezoneSchema,
     sortBy: z
       .enum(['plays', 'watch_hours', 'viewers', 'completion_rate', 'episodes_per_viewer'])
       .default('plays'),
@@ -1484,8 +1489,8 @@ export const shelvesQuerySchema = z
   .refine(dateValidationRefinements.customPeriodRequiresDates.refinement, {
     message: dateValidationRefinements.customPeriodRequiresDates.message,
   })
-  .refine(dateValidationRefinements.startBeforeEnd.refinement, {
-    message: dateValidationRefinements.startBeforeEnd.message,
+  .refine(dateValidationRefinements.startNotAfterEnd.refinement, {
+    message: dateValidationRefinements.startNotAfterEnd.message,
   });
 
 // ============================================================================

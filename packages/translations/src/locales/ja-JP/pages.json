@@ -149,6 +149,14 @@
     "resources": {
       "system": "",
       "perServer": "",
+      "programOnly": "",
+      "windowAverage": "",
+      "notReported": "",
+      "tokenRejected": "",
+      "noTraffic": "",
+      "needsPlugin": "",
+      "pluginProblem": "",
+      "lastReading": "",
       "average": "",
       "total": ""
     },
@@ -450,7 +458,6 @@
     "overview": {
       "lastUpdated": "最終更新日:",
       "totalItems": "合計アイテム数",
-      "shows": "ショー",
       "added": "追加しました",
       "libraryGrowth": "ライブラリの増加",
       "failedToLoad": "ライブラリの統計情報の読み込みに失敗しました",
@@ -492,13 +499,14 @@
         "noMusic": {
           "title": "",
           "description": ""
-        }
+        },
+        "inOther": ""
       },
       "resolution": {
-        "tooltip": "",
-        "empty": "",
         "itemCount_other": ""
-      }
+      },
+      "shareNote": "",
+      "openFullSize": ""
     },
     "storage": {
       "totalStorage": "合計ストレージ",
@@ -522,7 +530,6 @@
       "duplicatesTitle": "",
       "duplicatesSubtitle": "",
       "growthPreChangeover": "",
-      "loadingDuplicates": "",
       "duplicatesFailed": "",
       "noDuplicatesTitle": "",
       "noDuplicatesDesc": "",
@@ -591,11 +598,12 @@
         "versions": "",
         "label": ""
       },
+      "shrinkPerMonth": "",
       "groupCount_other": "",
-      "itemCount_other": ""
+      "itemCount_other": "",
+      "predictedIn_other": ""
     },
     "watch": {
-      "watched": "視聴済み",
       "totalWatchTime": "合計視聴時間",
       "completed": "完了",
       "peakHour": "ピーク時間",
@@ -626,8 +634,8 @@
           "description": ""
         }
       },
-      "percentWatchedValue": "",
-      "avgPerItemValue": "",
+      "playedOfValue": "",
+      "avgPlaysPerItemValue": "",
       "top": {
         "movies": {
           "empty": {
@@ -723,11 +731,7 @@
         "titles_other": ""
       },
       "monthly": {
-        "watchCount": "",
-        "empty": {
-          "title": "",
-          "description": ""
-        }
+        "watchCount": ""
       },
       "growth": {
         "empty": {
@@ -736,21 +740,16 @@
         }
       },
       "hourly": {
-        "watches": "",
-        "empty": {
-          "title": "",
-          "description": ""
-        }
+        "watches": ""
       },
       "completion": {
         "inProgress": "",
-        "notStarted": "",
+        "notPlayedInRange": "",
         "empty": {
-          "title": "",
-          "description": ""
-        },
-        "tooltip_other": ""
+          "title": ""
+        }
       },
+      "ownScale": "",
       "watchesValue_other": ""
     }
   },
@@ -2388,7 +2387,10 @@
     "interruptionDescription": "1 つ以上のバックエンドサービスが利用できなくなりました。接続が復元されると、このページは自動的に更新されます。",
     "unreachable": "",
     "restoreTitle": "バックアップから復元しています...",
+    "restoreDuration": "",
     "restoreFailed": "復元に失敗しました",
+    "restoreDataUnchanged": "",
+    "restoreRecovering": "",
     "restorePhase": {
       "validating": "バックアップを検証中",
       "creating_restore_point": "復元ポイントの作成",
@@ -2432,6 +2434,7 @@
     "lastSeen": "",
     "areaName": "",
     "areaPlaces": "",
+    "onlyServer": "",
     "noneInView": "",
     "showAll": "",
     "streamCount_other": "",
@@ -2442,12 +2445,14 @@
   },
   "devices": {
     "analyzedSessions": "",
+    "analyzedSessionsScope": "",
     "directPlayRate": "ダイレクト再生率",
     "videoAndAudio": "ビデオ + オーディオ",
     "uniqueDevices": "ユニークなデバイス",
     "uniqueCodecs": "ユニークなコーデック：",
     "deviceHealth": "デバイスの健康",
     "deviceHealthDesc": "端末の種類ごとの直接再生率",
+    "deviceHealthOrder": "",
     "transcodeHotspots": "トランスコードのホットスポット",
     "transcodeHotspotsDesc": "最も多くのトランスコードを引き起こす組み合わせの原因",
     "deviceAndCodec": "デバイス + コーデック",
@@ -2456,12 +2461,14 @@
     "noTranscodeHotspots": "トランスコードのホットスポットがありません",
     "compatibilityMatrix": "互換マトリクス",
     "compatibilityMatrixDesc": "デバイスとビデオコーデック別のダイレクト再生率。セッション数順に並べています。",
+    "compatibilityMatrixServers": "",
     "noDeviceDataPeriod": "この期間にデバイスデータがありません",
     "legend": "凡例:",
     "directPlayHigh": "80%以上の直接アクセス",
     "directPlayMid": "",
     "directPlayLow": "",
-    "analyzedSessionsTooltip_other": ""
+    "transcodedOf_other": "",
+    "compatibilityMatrixMinimum_other": ""
   },
   "downloads": {
     "dataDownloaded": "",
@@ -2479,12 +2486,23 @@
   "statsBandwidth": {
     "dataTransferred": "データの転送",
     "avgBitrate": "平均ビットレート",
-    "avgBitrateMbps": "平均ビットレート(Mbps)",
     "peakBitrate": "ピーク: {{value}} Mbps",
     "totalWatchTime": "合計視聴時間",
     "uniqueUsers": "一意のユーザー",
-    "dailyUsage": "毎日の帯域幅の使用",
-    "dailyUsageDesc": "平均ビットレートとセッション数の経過時間",
+    "dailyUsage": "帯域幅の使用量",
+    "usageView": "",
+    "usageData": "",
+    "usageAverage": "",
+    "usageByWeek": "",
+    "usageByMonth": "",
+    "sessionsPerDay": "",
+    "sessionsPerWeek": "",
+    "sessionsPerMonth": "",
+    "listPeriod": "",
+    "wholeRange": "",
+    "serverPeak": "",
+    "serverPeaks": "",
+    "chooseServer": "",
     "noData": "利用可能な帯域幅データがありません",
     "topPeopleTitle": "",
     "topPeopleCaption": "",
