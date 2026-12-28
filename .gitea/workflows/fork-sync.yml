@@ -197,13 +197,14 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm lint
           pnpm typecheck
-          # --retry=1: upstream's 10s-timeout tests (sseProcessor.orphanSweep,
-          # betterAuthBasePath, newsletters/fit, playbackReporting) flake when
-          # another CI job runs concurrently on the shared runner - five runs
-          # on 2026-12-26/28 all failed there and never in a fork test. One
-          # retry keeps a load spike from blocking a release; a real breakage
-          # still fails. Same rationale in fork-pr-checks.yml.
-          pnpm --filter @tracearr/server exec vitest run --retry=1
+          # --retry=1 --testTimeout=30000: upstream pins 10s test timeouts, and
+          # this runner runs two CI jobs at once - when a second suite shares
+          # the box, tests that take <1s alone blow the 10s budget (five runs
+          # on 2026-12-26/28 all failed there, never in a fork test, and a
+          # per-test retry did not survive a minutes-long load spike). 30 s
+          # gives 30x headroom against load while still catching real hangs;
+          # --retry=1 rides out the rest. Same rationale in fork-pr-checks.yml.
+          pnpm --filter @tracearr/server exec vitest run --retry=1 --testTimeout=30000
           pnpm --filter @tracearr/web test
 
       - name: Push main and the tag to Gitea
