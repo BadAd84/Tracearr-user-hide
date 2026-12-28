@@ -20,12 +20,9 @@ import { createBetterAuthHandler } from './lib/betterAuthRequest.js';
 import { getBasePath } from './lib/basePath.js';
 import { registerGzip } from './lib/gzip.js';
 import { registerOriginPolicy, trustProxyFromEnv } from './lib/origins.js';
-<<<<<<< HEAD
+import { registerWebApp } from './lib/webApp.js';
 import { hiddenUsersRoutes } from './fork/hiddenUsersRoutes.js'; // fork: hide users
 import { startHiddenUsersSync } from './fork/hiddenUsers.js'; // fork: hide users
-=======
-import { registerWebApp } from './lib/webApp.js';
->>>>>>> refs/upstream/v3.5.0
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
