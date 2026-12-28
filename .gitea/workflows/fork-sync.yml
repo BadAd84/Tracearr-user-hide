@@ -1,8 +1,9 @@
 # Fork: merge each new upstream stable release. Runs on Gitea only (this file
 # lives in .gitea/workflows, which GitHub ignores). On a clean merge it pushes
 # main and the tag, which triggers GitHub's image build via the push mirror.
-# On a conflict it pushes a conflict-capture branch, labels an issue
-# agent-fix, and the fixer bot resolves it.
+# On a conflict it pushes a conflict-capture branch and opens an issue. The
+# issue is picked up by Multica issue intake and fixed by an engineer; no
+# automatic fixer runs on this repo any more.
 name: Fork sync
 
 on:
@@ -77,7 +78,7 @@ jobs:
           git push origin "HEAD:main" "refs/tags/${{ steps.merge.outputs.tag }}" || \
             git push origin "HEAD:main"
 
-      - name: Open a fixer issue on conflict
+      - name: Open an issue for the conflict
         if: steps.merge.outputs.conflicted == 'true'
         run: |
           python3 - <<'PY'
@@ -90,15 +91,16 @@ jobs:
           body = (
               'The merge of upstream ' + tag + ' hit conflicts in:\n\n```\n'
               + conflicts + '\n```\n\n'
-              + 'The conflicted state is committed on `' + branch + '`.\n'
-              + 'Resolve it with the standing hide-users brief, run the checks, push, and open a PR.'
+              + 'The conflicted state is committed on `' + branch + '`.\n\n'
+              + 'This issue is tracked in Multica and will be resolved by an '
+              'engineer; there is no automatic fixer. Resolve the conflicts on '
+              + branch + ', run the checks, and land it on `main`.'
           )
           req = urllib.request.Request(
               base + '/repos/' + repo + '/issues',
               data=json.dumps({
                   'title': 'Resolve upstream ' + tag + ' merge conflicts',
                   'body': body,
-                  'labels': ['agent-fix'],
               }).encode(),
               headers={
                   'Authorization': 'token ' + os.environ['FORK_CI_TOKEN'],
