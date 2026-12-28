@@ -10,12 +10,8 @@ import { db } from '../../db/client.js';
 import { getCacheService } from '../../services/cache.js';
 import { buildAvatarUrl, buildPosterUrl } from '../../services/imageProxy.js';
 import { countStreams } from '../../utils/streamCounts.js';
-<<<<<<< HEAD
-import { displayValues, emptyToNull, type RouteConfig } from './shared.js';
-import { withoutHiddenSessions } from '../../fork/hiddenUsers.js'; // fork: hide users
-=======
 import { displayValues, emptyToNull, formatProfile, type RouteConfig } from './shared.js';
->>>>>>> refs/upstream/v3.4.0
+import { withoutHiddenSessions } from '../../fork/hiddenUsers.js'; // fork: hide users
 
 export interface SessionIdentityRow {
   id: string;

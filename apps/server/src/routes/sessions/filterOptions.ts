@@ -262,12 +262,8 @@ export async function queryFilterOptions(params: {
     devices: devicesResult.rows as unknown as HistoryFilterOptions['devices'],
     countries: countriesResult.rows as unknown as HistoryFilterOptions['countries'],
     cities: citiesResult.rows as unknown as HistoryFilterOptions['cities'],
-<<<<<<< HEAD
     users: withoutHiddenUsers(usersData, userId), // fork: hide users
-=======
-    users: usersData,
     profiles,
->>>>>>> refs/upstream/v3.4.0
     servers: serversData,
   };
 

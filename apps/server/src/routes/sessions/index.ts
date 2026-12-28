@@ -53,16 +53,12 @@ import {
   fetchSessionPage,
   parseHistoryCursor,
 } from './history.js';
-<<<<<<< HEAD
-import { mapHistoryRow } from './historyRow.js';
+import { mapHistoryRows } from './historyRow.js';
 import {
   hiddenSessionConditions,
   hiddenUsersKey,
   withoutHiddenSessions,
 } from '../../fork/hiddenUsers.js'; // fork: hide users
-=======
-import { mapHistoryRows } from './historyRow.js';
->>>>>>> refs/upstream/v3.4.0
 
 export const sessionRoutes: FastifyPluginAsync = async (app) => {
   const readSessions = { preHandler: [app.requirePermission('sessions', 'read')] };
