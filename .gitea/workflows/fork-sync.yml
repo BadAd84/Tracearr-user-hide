@@ -76,6 +76,7 @@ jobs:
             tag="$tag_input"
           elif [ "$dry" = 'true' ]; then
             echo "A dry run needs an explicit vTEST-* tag input; refusing to guess."
+            echo "param_error=true" >> "$GITHUB_OUTPUT"
             exit 1
           else
             tag=$(git ls-remote --tags --refs "$UPSTREAM" 'v*' | sed 's#.*refs/tags/##' |
@@ -84,14 +85,16 @@ jobs:
           if [ "$dry" = 'true' ]; then
             case "$tag" in
               vTEST-*) ;;
-              *) echo "Dry runs sync a vTEST-* tag only, got: $tag"; exit 1 ;;
+              *) echo "Dry runs sync a vTEST-* tag only, got: $tag"
+                 echo "param_error=true" >> "$GITHUB_OUTPUT"; exit 1 ;;
             esac
             if [ -n "$sha_input" ]; then
               # The SHA is an upstream commit: fetch enough of upstream to
               # have it, then prove it exists before pseudo-tagging.
               git fetch --no-tags "$UPSTREAM" '+refs/heads/main:refs/upstream-main'
               git cat-file -e "$sha_input^{commit}" 2>/dev/null ||
-                { echo "SHA $sha_input not found after fetching upstream main"; exit 1; }
+                { echo "SHA $sha_input not found after fetching upstream main"
+                  echo "param_error=true" >> "$GITHUB_OUTPUT"; exit 1; }
               git update-ref "refs/upstream/$tag" "$sha_input"
               echo "Pseudo-tagged $tag at $sha_input (dry run; tag not fetched from upstream)."
             else
@@ -364,7 +367,7 @@ jobs:
           PY
 
       - name: Open or update the fork-sync broken issue
-        if: failure()
+        if: failure() && steps.mode.outputs.param_error != 'true'
         env:
           FORK_CI_TOKEN: ${{ secrets.FORK_CI_TOKEN }}
           TAG: ${{ steps.mode.outputs.tag }}
