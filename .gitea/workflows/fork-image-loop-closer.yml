@@ -68,7 +68,7 @@ jobs:
                       if r['name'] == 'Fork image' and r['event'] == 'push'
                       and r['head_branch'] == tag]
 
-          def has_marker(issue_number, needle):
+          def list_comments(issue_number):
               # Paged: comments also cap at 50 per page (blocker 4).
               comments, page = [], 1
               while True:
@@ -80,8 +80,11 @@ jobs:
                   if len(batch) < 50:
                       break
                   page += 1
+              return comments
+
+          def has_marker(issue_number, needle):
               return any(MARKER in (c.get('body') or '') and needle in (c.get('body') or '')
-                         for c in comments)
+                         for c in list_comments(issue_number))
 
           def list_open_issues():
               # Paged past Gitea's 50-item default page cap (blocker 4).
@@ -191,8 +194,7 @@ jobs:
               body = (MARKER + ': ' + problem + '\n\nThis alarm closes itself when the '
                       'newest tag builds green again.')
               if alarm and any(body.splitlines()[0] in (c.get('body') or '')
-                               for c in gitea('/repos/' + repo + '/issues/'
-                                              + str(alarm[0]['number']) + '/comments')):
+                               for c in list_comments(alarm[0]['number'])):
                   print('Alarm already reported for this run; skipping.')
               else:
                   report_alarm(body)

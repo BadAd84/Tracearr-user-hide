@@ -17,7 +17,10 @@
 #    mismatch fails the run and feeds the alarm - no silent "recovered" while
 #    GitHub lags, and no automatic catch-up push (that needs a Senior).
 #   - Any failure: open or update exactly one "fork-sync broken" issue; the
-#     next successful run closes it again (recovery note + link).
+#     next run that actually lands the tag (or finds it landed with GitHub in
+#     step) closes it again (recovery note + link). A conflict run is a
+#     successful run of this job but lands nothing, so it never closes the
+#     alarm.
 #
 # Dry runs: a run that is not on the default branch, or one dispatched with
 # dry_run=true, never pushes for real (git push --dry-run evidence instead)
@@ -220,22 +223,35 @@ jobs:
           # holds anything else (the engineer's fix), leave it untouched and go
           # on to the issue dedup below. The lease then only guards the
           # minutes-long race between this check and the push.
-          if git ls-remote --exit-code --heads origin "refs/heads/$branch" 2>/dev/null | grep -q .; then
-            git fetch -q origin "$branch"
-            tip=$(git rev-parse FETCH_HEAD)
-            an=$(git log -1 --format='%an' "$tip")
-            ae=$(git log -1 --format='%ae' "$tip")
-            subj=$(git log -1 --format='%s' "$tip")
-            if [ "$an" = 'tracearr-fork-bot' ] && [ "$ae" = 'tracearr-fork-bot@ots-int.net' ] &&
-               [ "$subj" = "WIP: merge upstream $tag (conflicts)" ]; then
-              echo "Remote tip of $branch is this bot's own WIP commit ($tip); safe to replace."
+          if remote_ref=$(git ls-remote --heads origin "refs/heads/$branch" 2>&1); then
+            if [ -z "$remote_ref" ]; then
+              echo "Branch $branch does not exist yet; pushing the conflicted merge."
             else
-              echo "::notice::Branch $branch holds work that is not this bot's WIP commit (tip $tip: $an: $subj) - an engineer's resolution, most likely. Leaving it untouched; the conflict issue below is still opened/updated."
-              echo "capture_skipped=true" >> "$GITHUB_OUTPUT"
-              exit 0
+              remote_tip=$(printf '%s\n' "$remote_ref" | cut -f1)
+              git fetch -q origin "$branch"
+              tip=$(git rev-parse FETCH_HEAD)
+              if [ "$tip" != "$remote_tip" ]; then
+                echo "::error::$branch moved while this run read it ($remote_tip -> $tip); refusing to push. The next run re-checks."
+                exit 1
+              fi
+              an=$(git log -1 --format='%an' "$tip")
+              ae=$(git log -1 --format='%ae' "$tip")
+              subj=$(git log -1 --format='%s' "$tip")
+              if [ "$an" = 'tracearr-fork-bot' ] && [ "$ae" = 'tracearr-fork-bot@ots-int.net' ] &&
+                 [ "$subj" = "WIP: merge upstream $tag (conflicts)" ]; then
+                echo "Remote tip of $branch is this bot's own WIP commit ($tip); safe to replace."
+              else
+                echo "::notice::Branch $branch holds work that is not this bot's WIP commit (tip $tip: $an: $subj) - an engineer's resolution, most likely. Leaving it untouched; the conflict issue below is still opened/updated."
+                echo "capture_skipped=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
             fi
           else
-            echo "Branch $branch does not exist yet; pushing the conflicted merge."
+            # A failed read must never be treated as "no branch": that would fall
+            # through to a force-push and wipe an engineer's resolution. Fail
+            # loudly instead; the next run re-checks.
+            echo "::error::Could not read refs/heads/$branch from origin ($remote_ref); refusing to push blind."
+            exit 1
           fi
           git add -A
           git commit -m "WIP: merge upstream $tag (conflicts)"
@@ -565,7 +581,16 @@ jobs:
           PY
 
       - name: Close the fork-sync broken issue on recovery
-        if: success() && steps.mode.outputs.dry_run != 'true'
+        # A conflict run is a SUCCESSFUL run of this job (it pushed the capture
+        # branch and opened the conflict issue), so success() alone would close
+        # a standing "fork-sync broken" alarm and claim "completed the sync"
+        # when nothing was synced. Same guard as the superseded-close step: only
+        # a run that actually landed the tag (merged) or found it already
+        # landed (and GitHub in step, blocker 3) may report a recovery.
+        if: >-
+          success() &&
+          steps.mode.outputs.dry_run != 'true' &&
+          (steps.merge.outputs.merged == 'true' || steps.state.outputs.already == 'true')
         env:
           FORK_CI_TOKEN: ${{ secrets.FORK_CI_TOKEN }}
           TAG: ${{ steps.mode.outputs.tag }}
