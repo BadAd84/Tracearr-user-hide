@@ -16,7 +16,7 @@ import { representativeAccountOrderSql } from '../../utils/representativeAccount
 import { compareNames } from '../../utils/collation.js';
 import { serverOrderBy } from '../../utils/serverOrder.js';
 import { scopeSessionsRaw, type Scope } from '../../lib/scope.js';
-import { withoutHiddenUsers } from '../../fork/hiddenUsers.js'; // fork: hide users
+import { withoutHiddenProfiles, withoutHiddenUsers } from '../../fork/hiddenUsers.js'; // fork: hide users
 
 countries.registerLocale(countriesEn);
 
@@ -263,7 +263,7 @@ export async function queryFilterOptions(params: {
     countries: countriesResult.rows as unknown as HistoryFilterOptions['countries'],
     cities: citiesResult.rows as unknown as HistoryFilterOptions['cities'],
     users: withoutHiddenUsers(usersData, userId), // fork: hide users
-    profiles,
+    profiles: withoutHiddenProfiles(profiles, userId), // fork: hide users
     servers: serversData,
   };
 
