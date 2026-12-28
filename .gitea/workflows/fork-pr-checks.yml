@@ -2,6 +2,12 @@
 # private fork tests, so a dropped hook line fails here before anything merges.
 name: Fork PR checks
 
+# Serialise with fork-sync (and other pushes): the shared runner flakes two
+# concurrent test suites (see the comment in fork-sync.yml).
+concurrency:
+  group: fork-ci
+  cancel-in-progress: false
+
 on:
   pull_request:
     branches: [main]

@@ -19,7 +19,16 @@
 # and only accepts vTEST-* tags, so a stray dispatch can never merge or push
 # a real release. Test issues opened by a dry run are titled "webhook test: ..."
 # so the Gitea issue intake skips them.
+#
+# The shared runner runs two jobs at a time, and two concurrent test suites
+# flake each other (load-sensitive timeouts and debounce assertions, runs
+# 5159-5221 on 2026-12-28). The group serialises this repo's CI: pushes and
+# syncs queue instead of overlapping.
 name: Fork sync
+
+concurrency:
+  group: fork-ci
+  cancel-in-progress: false
 
 on:
   schedule:
