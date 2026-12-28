@@ -93,14 +93,16 @@ jobs:
                  echo "param_error=true" >> "$GITHUB_OUTPUT"; exit 1 ;;
             esac
             if [ -n "$sha_input" ]; then
-              # The SHA is an upstream commit: fetch enough of upstream to
-              # have it, then prove it exists before pseudo-tagging.
+              # The SHA is an upstream commit or tag object: fetch enough of
+              # upstream to have it (tag objects are not reachable from the
+              # branch), then prove it exists before pseudo-tagging.
               git fetch --no-tags "$UPSTREAM" '+refs/heads/main:refs/upstream-main'
+              git fetch --no-tags "$UPSTREAM" 'refs/tags/v*:refs/upstream-shas/v*'
               git cat-file -e "$sha_input^{commit}" 2>/dev/null ||
-                { echo "SHA $sha_input not found after fetching upstream main"
+                { echo "SHA $sha_input not found after fetching upstream main and tags"
                   echo "param_error=true" >> "$GITHUB_OUTPUT"; exit 1; }
-              git update-ref "refs/upstream/$tag" "$sha_input"
-              echo "Pseudo-tagged $tag at $sha_input (dry run; tag not fetched from upstream)."
+              git update-ref "refs/upstream/$tag" "$(git rev-parse "$sha_input^{commit}")"
+              echo "Pseudo-tagged $tag at $(git rev-parse "refs/upstream/$tag") (dry run; tag not fetched as a tag)."
             else
               git fetch --no-tags "$UPSTREAM" "+refs/tags/$tag:refs/upstream/$tag"
             fi
@@ -197,15 +199,16 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm lint
           pnpm typecheck
-          # --retry=1 --testTimeout=30000: upstream pins 10s test timeouts, and
-          # this runner runs two CI jobs at once - when a second suite shares
-          # the box, tests that take <1s alone blow the 10s budget (five runs
-          # on 2026-12-26/28 all failed there, never in a fork test, and a
-          # per-test retry did not survive a minutes-long load spike). 30 s
-          # gives 30x headroom against load while still catching real hangs;
-          # --retry=1 rides out the rest. Same rationale in fork-pr-checks.yml.
+          # --retry=1 --testTimeout=30000: upstream pins 10s (server) and 5s
+          # (web) test timeouts, and this runner runs two CI jobs at once -
+          # when a second suite shares the box, tests that take <1s alone blow
+          # the budget (five runs on 2026-12-26/28 all failed there, never in
+          # a fork test, and a per-test retry did not survive a minutes-long
+          # load spike). 30 s gives 30x headroom against load while still
+          # catching real hangs; --retry=1 rides out the rest. Same rationale
+          # in fork-pr-checks.yml.
           pnpm --filter @tracearr/server exec vitest run --retry=1 --testTimeout=30000
-          pnpm --filter @tracearr/web test
+          pnpm --filter @tracearr/web exec vitest run --retry=1 --testTimeout=30000
 
       - name: Push main and the tag to Gitea
         id: push_gitea
