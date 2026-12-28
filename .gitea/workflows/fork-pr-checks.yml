@@ -1,4 +1,4 @@
-# Fork: PR checks for fixer-bot branches. Runs the full verification with the
+# Fork: PR checks for agent branches. Runs the full verification with the
 # private fork tests, so a dropped hook line fails here before anything merges.
 name: Fork PR checks
 
@@ -26,7 +26,7 @@ jobs:
 
       - name: Fetch the private fork-test suite
         run: |
-          git clone --depth 1 "https://tracearr-ci:${{ secrets.FORK_CI_TOKEN }}@gitea.ots-int.net/ots/tracearr-fork-private.git" /tmp/private
+          git clone --depth 1 "https://tracearr-ci:${{ secrets.FORK_CI_TOKEN }}@gitea.ots-int.net/Adam/tracearr-fork-private.git" /tmp/private
           mkdir -p apps/server/src/fork/__tests__
           cp /tmp/private/fork-tests/*.ts apps/server/src/fork/__tests__/
 

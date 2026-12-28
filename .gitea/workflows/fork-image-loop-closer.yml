@@ -1,0 +1,169 @@
+# Fork: close the loop between the GitHub image build and the Gitea sync
+# issues (OTS-3636). Runs on Gitea only.
+#
+# Every 30 minutes:
+#   - For every open "Upstream sync conflict: vX.Y.Z" issue: look up the
+#     "Fork image" run that the vX.Y.Z tag push started on GitHub
+#     (BadAd84/Tracearr-user-hide). Success: comment once and close the issue
+#     (the fix landed and the release exists). Failure: comment once with the
+#     run link and leave the issue open.
+#   - Keep one "fork-image broken" alarm issue for the clean path: if the
+#     newest vX.Y.Z tag on GitHub has a failed image run, or a tag older than
+#     2 h with no image run at all (broken workflow file, dead runner), open
+#     or update it; when the newest tag's build succeeds again, close it.
+#
+# All state is read from the two APIs; nothing is written on GitHub. Tokens:
+# FORK_CI_TOKEN (Gitea issues) and GH_PUBLISH_TOKEN (GitHub API, read).
+name: Fork image loop-closer
+
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+
+jobs:
+  close-the-loop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_PUBLISH_REPO: https://github.com/BadAd84/Tracearr-user-hide.git
+    steps:
+      - name: Reconcile Gitea conflict issues with the GitHub image build
+        env:
+          FORK_CI_TOKEN: ${{ secrets.FORK_CI_TOKEN }}
+          GH_PUBLISH_TOKEN: ${{ secrets.GH_PUBLISH_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, time, urllib.request
+          from datetime import datetime, timezone
+
+          base = os.environ['GITHUB_SERVER_URL'].rstrip('/') + '/api/v1'
+          repo = os.environ['GITHUB_REPOSITORY']
+          gh = 'https://api.github.com'
+          gh_repo = 'BadAd84/Tracearr-user-hide'
+          gitea_auth = {'Authorization': 'token ' + os.environ['FORK_CI_TOKEN'],
+                        'Content-Type': 'application/json'}
+          gh_auth = {'Authorization': 'token ' + os.environ['GH_PUBLISH_TOKEN'],
+                     'Accept': 'application/vnd.github+json'}
+
+          def gitea(path, data=None, method=None):
+              req = urllib.request.Request(base + path, headers=gitea_auth, method=method,
+                                           data=json.dumps(data).encode() if data is not None else None)
+              return json.load(urllib.request.urlopen(req))
+
+          def github(path):
+              req = urllib.request.Request(gh + path, headers=gh_auth)
+              return json.load(urllib.request.urlopen(req))
+
+          MARKER = 'fork-image-loop-closer'
+          VERSION_RE = re.compile(r'^v(\d+)\.(\d+)\.(\d+)$')
+          CONFLICT_TITLE = re.compile(r'^Upstream sync conflict: (v\d+\.\d+\.\d+)$')
+
+          def version_key(v):
+              return tuple(int(x) for x in VERSION_RE.match(v).groups())
+
+          def image_runs_for(tag):
+              runs = github('/repos/' + gh_repo + '/actions/runs?per_page=100')['workflow_runs']
+              return [r for r in runs
+                      if r['name'] == 'Fork image' and r['event'] == 'push'
+                      and r['head_branch'] == tag]
+
+          def has_marker(issue_number, needle):
+              comments = gitea('/repos/' + repo + '/issues/' + str(issue_number) + '/comments')
+              return any(MARKER in (c.get('body') or '') and needle in (c.get('body') or '')
+                         for c in comments)
+
+          open_issues = gitea('/repos/' + repo + '/issues?state=open&limit=50&type=issues')
+
+          # 1. Conflict issues: close on a green image build, comment on a red one.
+          for issue in open_issues:
+              m = CONFLICT_TITLE.match(issue['title'] or '')
+              if not m:
+                  continue
+              tag = m.group(1)
+              runs = image_runs_for(tag)
+              if not runs:
+                  print(issue['number'], tag, ': no Fork image run for the tag yet; waiting.')
+                  continue
+              run = runs[0]
+              if run['conclusion'] == 'success':
+                  if has_marker(issue['number'], tag + ' released'):
+                      print(issue['number'], tag, ': already closed-out; skipping.')
+                      continue
+                  gitea('/repos/' + repo + '/issues/' + str(issue['number']) + '/comments',
+                        {'body': MARKER + ': ' + tag + ' released - the image built and the '
+                                 'release published on GitHub from the fix.\nRun: '
+                                 + run['html_url'] + '\nClosing this issue; the update is live.'})
+                  gitea('/repos/' + repo + '/issues/' + str(issue['number']),
+                        {'state': 'closed'}, method='PATCH')
+                  print(issue['number'], tag, ': image green, issue closed.')
+              else:
+                  if run['status'] != 'completed':
+                      print(issue['number'], tag, ': image run still', run['status'], '; waiting.')
+                      continue
+                  if has_marker(issue['number'], tag + ' failed'):
+                      print(issue['number'], tag, ': failure already reported; skipping.')
+                      continue
+                  gitea('/repos/' + repo + '/issues/' + str(issue['number']) + '/comments',
+                        {'body': MARKER + ': ' + tag + ' failed - the image build FAILED; '
+                                 'the issue stays open.\nRun: ' + run['html_url']})
+                  print(issue['number'], tag, ': image red, run link posted.')
+
+          # 2. fork-image broken alarm for the clean path (no conflict issue).
+          title = 'fork-image broken'
+          alarm = [i for i in open_issues if (i['title'] or '') == title]
+
+          def report_alarm(body):
+              if alarm:
+                  gitea('/repos/' + repo + '/issues/' + str(alarm[0]['number']) + '/comments',
+                        {'body': body})
+                  print('Updated', title, '#' + str(alarm[0]['number']))
+              else:
+                  gitea('/repos/' + repo + '/issues', {'title': title, 'body': body})
+                  print('Opened "' + title + '".')
+
+          tags = [t['name'] for t in github('/repos/' + gh_repo + '/tags?per_page=100')
+                  if VERSION_RE.match(t['name'])]
+          if not tags:
+              print('No vX.Y.Z tags on GitHub yet; nothing to alarm about.')
+              raise SystemExit(0)
+          newest = max(tags, key=version_key)
+          runs = image_runs_for(newest)
+          problem = None
+          if runs and runs[0]['status'] == 'completed' and runs[0]['conclusion'] == 'failure':
+              problem = ('The newest tag ' + newest + ' has a failed Fork image run: '
+                         + runs[0]['html_url'])
+          elif not runs:
+              ref = github('/repos/' + gh_repo + '/git/ref/tags/' + newest)
+              obj = ref['object']
+              if obj['type'] == 'tag':  # annotated tag: dereference to the commit
+                  obj = github('/repos/' + gh_repo + '/git/tags/' + obj['sha'])['object']
+              commit = github('/repos/' + gh_repo + '/commits/' + obj['sha'])
+              age_h = (datetime.now(timezone.utc)
+                       - datetime.fromisoformat(commit['commit']['committer']['date'])
+                       ).total_seconds() / 3600
+              if age_h > 2:
+                  problem = ('Tag ' + newest + ' has existed for ' + format(age_h, '.1f')
+                             + ' h with no Fork image run at all (dead runner, broken '
+                               'workflow file, or the tag arrived without one).')
+          if problem is None:
+              if alarm:
+                  gitea('/repos/' + repo + '/issues/' + str(alarm[0]['number']) + '/comments',
+                        {'body': MARKER + ': recovered - the newest tag ' + newest
+                                 + ' has a green Fork image run (' + runs[0]['html_url']
+                                 + '). Closing this alarm.'})
+                  gitea('/repos/' + repo + '/issues/' + str(alarm[0]['number']),
+                        {'state': 'closed'}, method='PATCH')
+                  print('Closed', title, '#' + str(alarm[0]['number']))
+              else:
+                  print('Newest tag', newest, 'is green or too new; no alarm.')
+          else:
+              body = (MARKER + ': ' + problem + '\n\nThis alarm closes itself when the '
+                      'newest tag builds green again.')
+              if alarm and any(body.splitlines()[0] in (c.get('body') or '')
+                               for c in gitea('/repos/' + repo + '/issues/'
+                                              + str(alarm[0]['number']) + '/comments')):
+                  print('Alarm already reported for this run; skipping.')
+              else:
+                  report_alarm(body)
+          PY
