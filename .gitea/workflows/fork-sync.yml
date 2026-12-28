@@ -39,6 +39,10 @@ on:
         required: false
         type: string
         default: 'false'
+      force_failure:
+        description: 'Dry-run tests only: "gates" fails the gate step on purpose to prove the alarm path'
+        required: false
+        type: string
 
 jobs:
   sync:
@@ -167,6 +171,15 @@ jobs:
         if: steps.merge.outputs.merged == 'true'
         with:
           node-version: 26
+
+      - name: Simulated gate failure (dry-run tests only)
+        if: >-
+          steps.merge.outputs.merged == 'true' &&
+          steps.mode.outputs.dry_run == 'true' &&
+          inputs.force_failure == 'gates'
+        run: |
+          echo "::error::Forced failure requested by the dry run (force_failure=gates): proving the fork-sync broken alarm path."
+          exit 1
 
       - name: Fetch the private fork-test suite
         if: steps.merge.outputs.merged == 'true'
