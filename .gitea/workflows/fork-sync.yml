@@ -6,11 +6,16 @@
 #     the private fork tests), then push main and the tag to Gitea, and only
 #     then to GitHub (BadAd84/Tracearr-user-hide), which triggers the GitHub
 #     image build and release.
-#   - Conflict: force-push the conflicted merge to agent/sync-<tag> (the one
-#     branch force-pushes are allowed on) and open or update exactly one
-#     "Upstream sync conflict: <tag>" issue, even if the branch push failed.
-#     The Gitea gateway turns it into a Multica issue for an engineer; a
-#     Senior signs off before anything lands on main or GitHub (OTS-3636).
+#   - Conflict: push the conflicted merge to agent/sync-<tag> - but only when
+#     the branch is absent or still holds this bot's own WIP commit. Once an
+#     engineer has pushed a resolution, the bot leaves the branch alone and
+#     just keeps the "Upstream sync conflict: <tag>" issue open (one per tag,
+#     even if the branch push failed). The Gitea gateway turns it into a
+#     Multica issue; a Senior signs off before anything lands on main or
+#     GitHub (OTS-3636).
+#   - Already merged: verify GitHub is in step with Gitea (main + tag); a
+#    mismatch fails the run and feeds the alarm - no silent "recovered" while
+#    GitHub lags, and no automatic catch-up push (that needs a Senior).
 #   - Any failure: open or update exactly one "fork-sync broken" issue; the
 #     next successful run closes it again (recovery note + link).
 #
@@ -138,6 +143,49 @@ jobs:
             echo "already=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Verify GitHub is in step with Gitea (real runs, tag already merged)
+        id: ghcheck
+        if: >-
+          steps.state.outputs.already == 'true' &&
+          steps.mode.outputs.dry_run != 'true'
+        env:
+          GH_PUBLISH_TOKEN: ${{ secrets.GH_PUBLISH_TOKEN }}
+          GH_PUBLISH_REPO: https://github.com/BadAd84/Tracearr-user-hide.git
+        run: |
+          set -euo pipefail
+          tag='${{ steps.mode.outputs.tag }}'
+          # Review blocker 3 (OTS-3636): when main already contains the
+          # upstream tag, the old flow closed any alarm as "recovered" without
+          # looking at GitHub - so a failed publish or an expired token left
+          # GitHub behind forever, silently "recovered". Compare both remotes
+          # on every real already-merged pass: on a mismatch, fail the run so
+          # the fork-sync broken alarm opens/updates and is never reported as
+          # recovered. No automatic catch-up push here: publishes to the
+          # public repo are gated on a Senior/owner (a catch-up would go out
+          # without Adam's approval - see the EM note on OTS-3636); the lag
+          # stays loud until someone pushes.
+          git config --local credential."https://github.com".helper '!f() { echo "username=x-access-token"; echo "password=$GH_PUBLISH_TOKEN"; }; f'
+          git remote add publish "$GH_PUBLISH_REPO" 2>/dev/null || git remote set-url publish "$GH_PUBLISH_REPO"
+          gitea_main=$(git ls-remote origin refs/heads/main | cut -f1)
+          gh_main=$(git ls-remote publish refs/heads/main | cut -f1)
+          gitea_tag=$(git ls-remote origin "refs/tags/$tag" | cut -f1)
+          gh_tag=$(git ls-remote publish "refs/tags/$tag" | cut -f1)
+          reason=''
+          [ -n "$gitea_main" ] || { echo "::error::Gitea main ref missing?"; exit 1; }
+          if [ "$gitea_main" != "$gh_main" ]; then
+            reason="GitHub main ($gh_main) != Gitea main ($gitea_main)"
+          fi
+          if [ "$gitea_tag" != "$gh_tag" ]; then
+            [ -z "$reason" ] || reason="$reason; "
+            reason="${reason}GitHub tag $tag ($gh_tag) != Gitea tag $tag ($gitea_tag)"
+          fi
+          if [ -n "$reason" ]; then
+            echo "reason=$reason" >> "$GITHUB_OUTPUT"
+            echo "::error::GitHub is not in step with Gitea: $reason Failing this run so the fork-sync broken alarm reports it; no auto-catch-up push."
+            exit 1
+          fi
+          echo "GitHub matches Gitea (main $(git rev-parse --short "$gh_main"), tag $tag at $(git rev-parse --short "$gh_tag"))."
+
       - name: Merge the upstream tag
         id: merge
         if: steps.state.outputs.already != 'true'
@@ -154,7 +202,7 @@ jobs:
             git diff --name-only --diff-filter=U | tee /tmp/conflicts.txt
           fi
 
-      - name: Commit and force-push the conflict capture branch
+      - name: Push the conflict capture branch (unless it holds engineer work)
         id: capture
         if: steps.merge.outputs.conflicted == 'true'
         run: |
@@ -162,18 +210,40 @@ jobs:
           git config user.name 'tracearr-fork-bot'
           git config user.email 'tracearr-fork-bot@ots-int.net'
           tag='${{ steps.mode.outputs.tag }}'
+          branch="agent/sync-$tag"
+          # Review blocker 2 (OTS-3636): actions/checkout fetches every branch,
+          # so a bare --force-with-lease would take the branch tip from
+          # checkout time as its lease - a tip that already INCLUDES an
+          # engineer's pushed resolution - and a rerun would silently clobber
+          # it. Decide from the CURRENT remote tip instead: push only when the
+          # branch is absent or still holds this bot's own WIP commit; when it
+          # holds anything else (the engineer's fix), leave it untouched and go
+          # on to the issue dedup below. The lease then only guards the
+          # minutes-long race between this check and the push.
+          if git ls-remote --exit-code --heads origin "refs/heads/$branch" 2>/dev/null | grep -q .; then
+            git fetch -q origin "$branch"
+            tip=$(git rev-parse FETCH_HEAD)
+            an=$(git log -1 --format='%an' "$tip")
+            ae=$(git log -1 --format='%ae' "$tip")
+            subj=$(git log -1 --format='%s' "$tip")
+            if [ "$an" = 'tracearr-fork-bot' ] && [ "$ae" = 'tracearr-fork-bot@ots-int.net' ] &&
+               [ "$subj" = "WIP: merge upstream $tag (conflicts)" ]; then
+              echo "Remote tip of $branch is this bot's own WIP commit ($tip); safe to replace."
+            else
+              echo "::notice::Branch $branch holds work that is not this bot's WIP commit (tip $tip: $an: $subj) - an engineer's resolution, most likely. Leaving it untouched; the conflict issue below is still opened/updated."
+              echo "capture_skipped=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          else
+            echo "Branch $branch does not exist yet; pushing the conflicted merge."
+          fi
           git add -A
           git commit -m "WIP: merge upstream $tag (conflicts)"
-          # agent/sync-<tag> is disposable: force-pushing it is the one allowed
-          # exception (docs/AGENTS.md). The non-forced push here is what
-          # silently rejected every run since 2026-11-28 (OTS-3636). The lease
-          # keeps the overwrite honest: if someone pushed their own resolution
-          # in the meantime, this rejects loudly instead of clobbering it.
-          if git push --force-with-lease origin "HEAD:refs/heads/agent/sync-$tag"; then
+          if git push --force-with-lease origin "HEAD:refs/heads/$branch"; then
             echo "capture_pushed=true" >> "$GITHUB_OUTPUT"
           else
             echo "capture_pushed=false" >> "$GITHUB_OUTPUT"
-            echo "::error::Could not force-push the capture branch agent/sync-$tag"
+            echo "::error::Could not push the capture branch $branch (it moved during this run; the next run re-checks)"
             exit 1
           fi
 
@@ -292,6 +362,7 @@ jobs:
           TAG: ${{ steps.mode.outputs.tag }}
           DRY_RUN: ${{ steps.mode.outputs.dry_run }}
           CAPTURE_PUSHED: ${{ steps.capture.outputs.capture_pushed }}
+          CAPTURE_SKIPPED: ${{ steps.capture.outputs.capture_skipped }}
         run: |
           python3 - <<'PY'
           import json, os, urllib.request
@@ -301,6 +372,7 @@ jobs:
           tag = os.environ['TAG']
           dry = os.environ['DRY_RUN'] == 'true'
           capture_pushed = os.environ.get('CAPTURE_PUSHED') == 'true'
+          capture_skipped = os.environ.get('CAPTURE_SKIPPED') == 'true'
           run_url = (os.environ.get('GITHUB_SERVER_URL', '').rstrip('/') + '/'
                      + repo + '/actions/runs/' + os.environ.get('GITHUB_RUN_ID', ''))
           auth = {'Authorization': 'token ' + os.environ['FORK_CI_TOKEN'],
@@ -311,11 +383,25 @@ jobs:
                                            data=json.dumps(data).encode() if data is not None else None)
               return json.load(urllib.request.urlopen(req))
 
+          def list_open_issues():
+              # Gitea caps a page at 50 items (default MAX_RESPONSE_ITEMS), so
+              # page until a short page - a single request would hide an open
+              # duplicate behind the cap (review blocker 4, OTS-3636).
+              out, page = [], 1
+              while True:
+                  batch = api('/repos/' + repo + '/issues?state=open&type=issues&limit=50&page=' + str(page))
+                  if not batch:
+                      break
+                  out.extend(batch)
+                  if len(batch) < 50:
+                      break
+                  page += 1
+              return out
+
           prefix = 'webhook test: ' if dry else ''
           title = prefix + 'Upstream sync conflict: ' + tag
 
-          open_issues = api('/repos/' + repo + '/issues?state=open&limit=50&type=issues')
-          if any(i['title'] == title for i in open_issues):
+          if any(i['title'] == title for i in list_open_issues()):
               print('Issue "' + title + '" is already open; not opening a duplicate.')
               raise SystemExit(0)
 
@@ -325,8 +411,12 @@ jobs:
               conflicts = '(conflict list missing)'
 
           if capture_pushed:
-              branch_note = ('The conflicted merge is committed and force-pushed to `agent/sync-'
+              branch_note = ('The conflicted merge is committed and pushed to `agent/sync-'
                              + tag + '`.')
+          elif capture_skipped:
+              branch_note = ('`agent/sync-' + tag + '` already holds work that is not the bot\u2019s '
+                             'WIP commit (an engineer\u2019s resolution, most likely), so this run left '
+                             'it untouched. Work on that branch.')
           else:
               branch_note = ('**The push of the capture branch failed** - recreate the conflicted '
                              'merge locally instead: `git fetch upstream && git merge refs/tags/'
@@ -387,8 +477,21 @@ jobs:
           if not m:
               raise SystemExit(0)
           current = tuple(int(x) for x in m.groups())
-          open_issues = api('/repos/' + repo + '/issues?state=open&limit=50&type=issues')
-          for issue in open_issues:
+
+          def list_open_issues():
+              # Paged past Gitea's 50-item default page cap (blocker 4).
+              out, page = [], 1
+              while True:
+                  batch = api('/repos/' + repo + '/issues?state=open&type=issues&limit=50&page=' + str(page))
+                  if not batch:
+                      break
+                  out.extend(batch)
+                  if len(batch) < 50:
+                      break
+                  page += 1
+              return out
+
+          for issue in list_open_issues():
               t = title_re.match(issue['title'] or '')
               if not t or tuple(int(x) for x in t.groups()) >= current:
                   continue
@@ -408,6 +511,7 @@ jobs:
           DRY_RUN: ${{ steps.mode.outputs.dry_run }}
           MERGED: ${{ steps.merge.outputs.merged }}
           CONFLICTED: ${{ steps.merge.outputs.conflicted }}
+          FAIL_REASON: ${{ steps.ghcheck.outputs.reason }}
         run: |
           python3 - <<'PY'
           import json, os, urllib.request
@@ -424,18 +528,33 @@ jobs:
                                            data=json.dumps(data).encode() if data is not None else None)
               return json.load(urllib.request.urlopen(req))
 
+          def list_open_issues():
+              # Paged past Gitea's 50-item default page cap (blocker 4).
+              out, page = [], 1
+              while True:
+                  batch = api('/repos/' + repo + '/issues?state=open&type=issues&limit=50&page=' + str(page))
+                  if not batch:
+                      break
+                  out.extend(batch)
+                  if len(batch) < 50:
+                      break
+                  page += 1
+              return out
+
           dry = os.environ.get('DRY_RUN') == 'true'
           title = 'webhook test: fork-sync broken (dry-run test)' if dry else 'fork-sync broken'
           state = ('tag=' + os.environ.get('TAG', '?')
                    + ' merged=' + str(os.environ.get('MERGED'))
                    + ' conflicted=' + str(os.environ.get('CONFLICTED'))
                    + (' (dry run)' if dry else ''))
+          fail_reason = (os.environ.get('FAIL_REASON') or '').strip()
+          if fail_reason:
+              state += ' | ' + fail_reason
           body = ('The fork-sync job failed (' + state + ').\nRun: ' + run_url
                   + '\n\nThis issue is the one standing alarm for the sync job; it closes '
                     'itself on the next successful run.')
 
-          open_issues = api('/repos/' + repo + '/issues?state=open&limit=50&type=issues')
-          existing = [i for i in open_issues if i['title'] == title]
+          existing = [i for i in list_open_issues() if i['title'] == title]
           if existing:
               api('/repos/' + repo + '/issues/' + str(existing[0]['number']) + '/comments',
                   {'body': body})
@@ -462,24 +581,42 @@ jobs:
           auth = {'Authorization': 'token ' + os.environ['FORK_CI_TOKEN'],
                   'Content-Type': 'application/json'}
 
-          def api(path, data=None):
-              req = urllib.request.Request(base + path, headers=auth,
+          def api(path, data=None, method=None):
+              req = urllib.request.Request(base + path, headers=auth, method=method,
                                            data=json.dumps(data).encode() if data is not None else None)
               return json.load(urllib.request.urlopen(req))
 
           title = 'fork-sync broken'
-          open_issues = api('/repos/' + repo + '/issues?state=open&limit=50&type=issues')
-          existing = [i for i in open_issues if i['title'] == title]
+
+          def list_open_issues():
+              # Paged past Gitea's 50-item default page cap (blocker 4).
+              out, page = [], 1
+              while True:
+                  batch = api('/repos/' + repo + '/issues?state=open&type=issues&limit=50&page=' + str(page))
+                  if not batch:
+                      break
+                  out.extend(batch)
+                  if len(batch) < 50:
+                      break
+                  page += 1
+              return out
+
+          existing = [i for i in list_open_issues() if i['title'] == title]
           if not existing:
               print('No open "' + title + '" issue; nothing to close.')
               raise SystemExit(0)
           n = existing[0]['number']
           outcome = ('found main already contained upstream ' + os.environ.get('TAG', '?')
+                     + ' and GitHub in step with Gitea'
                      if os.environ.get('ALREADY') == 'true'
                      else 'completed the sync of ' + os.environ.get('TAG', '?'))
           api('/repos/' + repo + '/issues/' + str(n) + '/comments',
               {'body': 'Recovered: run ' + run_url + ' ' + outcome
                        + ' without errors. Closing this alarm.'})
-          api('/repos/' + repo + '/issues/' + str(n), {'state': 'closed'})
+          # Gitea edits an issue with PATCH; a bare POST here is a 405
+          # (verified against Gitea 1.27.3, OTS-3636 review blocker 1), which
+          # would turn every recovery into a second failure.
+          api('/repos/' + repo + '/issues/' + str(n), {'state': 'closed'},
+              method='PATCH')
           print('Closed #' + str(n) + '.')
           PY

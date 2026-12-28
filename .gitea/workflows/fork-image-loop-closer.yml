@@ -69,11 +69,34 @@ jobs:
                       and r['head_branch'] == tag]
 
           def has_marker(issue_number, needle):
-              comments = gitea('/repos/' + repo + '/issues/' + str(issue_number) + '/comments')
+              # Paged: comments also cap at 50 per page (blocker 4).
+              comments, page = [], 1
+              while True:
+                  batch = gitea('/repos/' + repo + '/issues/' + str(issue_number)
+                                + '/comments?limit=50&page=' + str(page))
+                  if not batch:
+                      break
+                  comments.extend(batch)
+                  if len(batch) < 50:
+                      break
+                  page += 1
               return any(MARKER in (c.get('body') or '') and needle in (c.get('body') or '')
                          for c in comments)
 
-          open_issues = gitea('/repos/' + repo + '/issues?state=open&limit=50&type=issues')
+          def list_open_issues():
+              # Paged past Gitea's 50-item default page cap (blocker 4).
+              out, page = [], 1
+              while True:
+                  batch = gitea('/repos/' + repo + '/issues?state=open&type=issues&limit=50&page=' + str(page))
+                  if not batch:
+                      break
+                  out.extend(batch)
+                  if len(batch) < 50:
+                      break
+                  page += 1
+              return out
+
+          open_issues = list_open_issues()
 
           # 1. Conflict issues: close on a green image build, comment on a red one.
           for issue in open_issues:
@@ -147,7 +170,9 @@ jobs:
                              + ' h with no Fork image run at all (dead runner, broken '
                                'workflow file, or the tag arrived without one).')
           if problem is None:
-              if alarm:
+              green = (bool(runs) and runs[0]['status'] == 'completed'
+                       and runs[0]['conclusion'] == 'success')
+              if alarm and green:
                   gitea('/repos/' + repo + '/issues/' + str(alarm[0]['number']) + '/comments',
                         {'body': MARKER + ': recovered - the newest tag ' + newest
                                  + ' has a green Fork image run (' + runs[0]['html_url']
@@ -155,6 +180,11 @@ jobs:
                   gitea('/repos/' + repo + '/issues/' + str(alarm[0]['number']),
                         {'state': 'closed'}, method='PATCH')
                   print('Closed', title, '#' + str(alarm[0]['number']))
+              elif alarm:
+                  # Review blocker 5 (OTS-3636): a build still in progress (or a
+                  # tag too new to have run) is not a recovery - only a completed
+                  # green run closes the alarm.
+                  print('Newest tag', newest, 'has no completed Fork image run yet; leaving the alarm open.')
               else:
                   print('Newest tag', newest, 'is green or too new; no alarm.')
           else:
