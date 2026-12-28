@@ -149,6 +149,14 @@
     "resources": {
       "system": "",
       "perServer": "",
+      "programOnly": "",
+      "windowAverage": "",
+      "notReported": "",
+      "tokenRejected": "",
+      "noTraffic": "",
+      "needsPlugin": "",
+      "pluginProblem": "",
+      "lastReading": "",
       "average": "",
       "total": ""
     },
@@ -450,7 +458,6 @@
     "overview": {
       "lastUpdated": "",
       "totalItems": "",
-      "shows": "",
       "added": "",
       "libraryGrowth": "",
       "failedToLoad": "",
@@ -492,13 +499,14 @@
         "noMusic": {
           "title": "",
           "description": ""
-        }
+        },
+        "inOther": ""
       },
       "resolution": {
-        "tooltip": "",
-        "empty": "",
         "itemCount_other": ""
-      }
+      },
+      "shareNote": "",
+      "openFullSize": ""
     },
     "storage": {
       "totalStorage": "",
@@ -522,7 +530,6 @@
       "duplicatesTitle": "",
       "duplicatesSubtitle": "",
       "growthPreChangeover": "",
-      "loadingDuplicates": "",
       "duplicatesFailed": "",
       "noDuplicatesTitle": "",
       "noDuplicatesDesc": "",
@@ -591,11 +598,12 @@
         "versions": "",
         "label": ""
       },
+      "shrinkPerMonth": "",
       "groupCount_other": "",
-      "itemCount_other": ""
+      "itemCount_other": "",
+      "predictedIn_other": ""
     },
     "watch": {
-      "watched": "",
       "totalWatchTime": "",
       "completed": "",
       "peakHour": "",
@@ -626,8 +634,8 @@
           "description": ""
         }
       },
-      "percentWatchedValue": "",
-      "avgPerItemValue": "",
+      "playedOfValue": "",
+      "avgPlaysPerItemValue": "",
       "top": {
         "movies": {
           "empty": {
@@ -723,11 +731,7 @@
         "titles_other": ""
       },
       "monthly": {
-        "watchCount": "",
-        "empty": {
-          "title": "",
-          "description": ""
-        }
+        "watchCount": ""
       },
       "growth": {
         "empty": {
@@ -736,21 +740,16 @@
         }
       },
       "hourly": {
-        "watches": "",
-        "empty": {
-          "title": "",
-          "description": ""
-        }
+        "watches": ""
       },
       "completion": {
         "inProgress": "",
-        "notStarted": "",
+        "notPlayedInRange": "",
         "empty": {
-          "title": "",
-          "description": ""
-        },
-        "tooltip_other": ""
+          "title": ""
+        }
       },
+      "ownScale": "",
       "watchesValue_other": ""
     }
   },
@@ -2388,7 +2387,10 @@
     "interruptionDescription": "一個或多個後端服務目前無法使用。連線恢復後，此​​頁面將自動更新。",
     "unreachable": "",
     "restoreTitle": "正在從備份還原……",
+    "restoreDuration": "",
     "restoreFailed": "還原失敗",
+    "restoreDataUnchanged": "",
+    "restoreRecovering": "",
     "restorePhase": {
       "validating": "驗證備份",
       "creating_restore_point": "建立還原點",
@@ -2432,6 +2434,7 @@
     "lastSeen": "",
     "areaName": "",
     "areaPlaces": "",
+    "onlyServer": "",
     "noneInView": "",
     "showAll": "",
     "streamCount_other": "",
@@ -2442,12 +2445,14 @@
   },
   "devices": {
     "analyzedSessions": "",
+    "analyzedSessionsScope": "",
     "directPlayRate": "",
     "videoAndAudio": "",
     "uniqueDevices": "",
     "uniqueCodecs": "",
     "deviceHealth": "",
     "deviceHealthDesc": "",
+    "deviceHealthOrder": "",
     "transcodeHotspots": "",
     "transcodeHotspotsDesc": "",
     "deviceAndCodec": "",
@@ -2456,12 +2461,14 @@
     "noTranscodeHotspots": "",
     "compatibilityMatrix": "",
     "compatibilityMatrixDesc": "",
+    "compatibilityMatrixServers": "",
     "noDeviceDataPeriod": "",
     "legend": "",
     "directPlayHigh": "",
     "directPlayMid": "",
     "directPlayLow": "",
-    "analyzedSessionsTooltip_other": ""
+    "transcodedOf_other": "",
+    "compatibilityMatrixMinimum_other": ""
   },
   "downloads": {
     "dataDownloaded": "",
@@ -2479,12 +2486,23 @@
   "statsBandwidth": {
     "dataTransferred": "",
     "avgBitrate": "",
-    "avgBitrateMbps": "",
     "peakBitrate": "",
     "totalWatchTime": "",
     "uniqueUsers": "",
-    "dailyUsage": "",
-    "dailyUsageDesc": "",
+    "dailyUsage": "頻寬使用量",
+    "usageView": "",
+    "usageData": "",
+    "usageAverage": "",
+    "usageByWeek": "",
+    "usageByMonth": "",
+    "sessionsPerDay": "",
+    "sessionsPerWeek": "",
+    "sessionsPerMonth": "",
+    "listPeriod": "",
+    "wholeRange": "",
+    "serverPeak": "",
+    "serverPeaks": "",
+    "chooseServer": "",
     "noData": "",
     "topPeopleTitle": "",
     "topPeopleCaption": "",
