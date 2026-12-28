@@ -155,8 +155,10 @@ jobs:
           git commit -m "WIP: merge upstream $tag (conflicts)"
           # agent/sync-<tag> is disposable: force-pushing it is the one allowed
           # exception (docs/AGENTS.md). The non-forced push here is what
-          # silently rejected every run since 2026-11-28 (OTS-3636).
-          if git push --force origin "HEAD:refs/heads/agent/sync-$tag"; then
+          # silently rejected every run since 2026-11-28 (OTS-3636). The lease
+          # keeps the overwrite honest: if someone pushed their own resolution
+          # in the meantime, this rejects loudly instead of clobbering it.
+          if git push --force-with-lease origin "HEAD:refs/heads/agent/sync-$tag"; then
             echo "capture_pushed=true" >> "$GITHUB_OUTPUT"
           else
             echo "capture_pushed=false" >> "$GITHUB_OUTPUT"
