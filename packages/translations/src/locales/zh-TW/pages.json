@@ -48,6 +48,7 @@
       "codeExpired": "",
       "newCode": "",
       "refused": "",
+      "signInUnavailable": "",
       "notPermitted": ""
     }
   },
@@ -148,7 +149,8 @@
     "resources": {
       "system": "",
       "perServer": "",
-      "average": ""
+      "average": "",
+      "total": ""
     },
     "unknownLocation": "",
     "unknownQuality": "",
@@ -297,6 +299,7 @@
     "overallTrust": "",
     "serverScope": "",
     "allServers": "",
+    "allProfiles": "",
     "title": "",
     "editIdentity": "",
     "editIdentityDescription": "",
@@ -400,6 +403,7 @@
       "clearUsers": "",
       "clearPlatforms": "",
       "clearCountries": "",
+      "clearProfiles": "",
       "clearFilters": "",
       "selected_other": ""
     },
@@ -752,6 +756,9 @@
   },
   "activity": {
     "playsOverTime": "播放次數趨勢",
+    "hoursOverTime": "",
+    "totalHours": "",
+    "perPlay": "",
     "concurrentStreams": "並行串流",
     "engagementBreakdown": "參與度分析",
     "howUsersEngage": "使用者如何參與內容",
@@ -877,7 +884,8 @@
         "sourceVideoCodec": "",
         "seasonNumber": "",
         "episodeNumber": "",
-        "name": ""
+        "name": "",
+        "profile": ""
       },
       "server": {
         "name": "",
@@ -1223,9 +1231,18 @@
         "current": "",
         "total": ""
       },
+      "playedFor": {
+        "prefix": "",
+        "unit": "",
+        "pauseResets": ""
+      },
       "inactiveFor": {
         "prefix": "",
         "daysLabel": "",
+        "unit": ""
+      },
+      "mediaAdded": {
+        "prefix": "",
         "unit": ""
       },
       "rows": {
@@ -1319,12 +1336,16 @@
         "sessionPaused": "",
         "sessionHeldFor": "",
         "sessionHeldForTotal": "",
+        "sessionPlayedFor": "",
+        "sessionPlayedForReset": "",
         "sessionWatched": "",
         "accountInactiveFor": "",
         "accountNewDevice": "",
         "accountTrustChanged": "",
         "accountMediaDownloaded": "",
         "mediaAdded": "",
+        "mediaAddedNoWait": "",
+        "mediaAddedWait": "",
         "mediaUpgraded": "",
         "serverDown": "",
         "serverUp": "",
@@ -1953,6 +1974,11 @@
         "description": "",
         "keywords": ""
       },
+      "stop-continuous-play": {
+        "name": "",
+        "description": "",
+        "keywords": ""
+      },
       "media-added": {
         "name": "",
         "description": "",
@@ -2083,6 +2109,11 @@
           "synonyms": ""
         },
         "sessionHeldFor": {
+          "label": "",
+          "description": "",
+          "synonyms": ""
+        },
+        "sessionPlayedFor": {
           "label": "",
           "description": "",
           "synonyms": ""
@@ -2456,7 +2487,16 @@
     "dailyUsageDesc": "",
     "noData": "",
     "topPeopleTitle": "",
-    "topPeopleCaption": ""
+    "topPeopleCaption": "",
+    "peakCombined": "",
+    "peakCombinedDesc": "",
+    "hoursByBitrate": "",
+    "streamScope": "",
+    "remoteStreams": "",
+    "allStreams": "",
+    "shareOfStreaming": "",
+    "bandRange": "",
+    "streamsAtPeak_other": ""
   },
   "statsUsers": {
     "noActivity": "",

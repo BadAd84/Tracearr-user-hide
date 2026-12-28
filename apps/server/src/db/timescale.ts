@@ -10,6 +10,11 @@ import { sql, type SQL } from 'drizzle-orm';
 import type pg from 'pg';
 import { PRIMARY_MEDIA_TYPES_SQL_LITERAL } from '../constants/mediaTypes.js';
 import { countedSession, countedSessionSql } from './sessions/rules.js';
+import {
+  isPlausibleLibraryDate,
+  LIBRARY_DATE_FLOOR,
+  LIBRARY_DATE_FLOOR_YEAR,
+} from '../utils/libraryDates.js';
 
 /**
  * Schema version for continuous aggregate definitions.
@@ -271,6 +276,11 @@ async function continuousAggregateExists(name: string): Promise<boolean> {
   }
 }
 
+// Library aggregates that require library_snapshots to be a hypertable
+export const LIBRARY_AGGREGATES = ['library_stats_daily', 'content_quality_daily'];
+
+export const LIBRARY_SNAPSHOT_RETENTION_DAYS = 90;
+
 /**
  * Create a single continuous aggregate from its definition.
  *
@@ -279,9 +289,6 @@ async function continuousAggregateExists(name: string): Promise<boolean> {
  * continuous aggregates - it throws "invalid continuous aggregate view"
  * instead of being a no-op when the view already exists.
  */
-// Library aggregates that require library_snapshots to be a hypertable
-const LIBRARY_AGGREGATES = ['library_stats_daily', 'content_quality_daily'];
-
 async function createAggregate(def: AggregateDefinition, skipLibraryInit = false): Promise<void> {
   // Check if aggregate already exists - skip if so
   const exists = await continuousAggregateExists(def.name);
@@ -1101,6 +1108,62 @@ function toChunkTimeRanges(rows: unknown[]): ChunkTimeRange[] {
 }
 
 /**
+ * Above this many rows a session walk pass over a compressed chunk writes with its one
+ * window-bounded statement instead of point updates on constant (id, started_at). A point update
+ * decompresses the batch holding its row and writes it to the heap: about 16 to 28 ms a row on
+ * TimescaleDB 2.31 over a 40,000-row chunk with the rows spread across it. The window statement
+ * decompresses every batch the window reaches once, about a second there, whatever it writes.
+ * The two cost the same at about 60 rows on 2.31; 2.28 crosses later.
+ */
+export const MAX_POINT_UPDATES_PER_PASS = 50;
+
+/** A sessions row as read for a point write: its key and its compression segment. */
+export interface SessionRowPoint {
+  id: string;
+  /** Postgres text, microseconds intact */
+  started_at: string;
+  server_user_id: string;
+  server_id: string;
+}
+
+/**
+ * Matches one sessions row (under `alias`) by constant values for its key and its compression
+ * segment, so an UPDATE or DELETE on a compressed chunk decompresses only the batch holding the
+ * row. Over a chunk split among 300 accounts, 50 point updates ran 15 to 25% faster with the
+ * segment columns than on (id, started_at) alone, and no slower over 20 accounts.
+ */
+export function sessionRowPoint(alias: string, row: SessionRowPoint): SQL {
+  const column = (name: string) => sql.raw(`${alias}.${name}`);
+  return sql.join(
+    [
+      sql`${column('id')} = ${row.id}::uuid`,
+      sql`${column('started_at')} = ${row.started_at}::timestamptz`,
+      sql`${column('server_user_id')} = ${row.server_user_id}::uuid`,
+      sql`${column('server_id')} = ${row.server_id}::uuid`,
+    ],
+    sql` AND `
+  );
+}
+
+/**
+ * Whether a started_at range reaches any of these chunks, which decides whether a write bounded
+ * by that range would decompress compressed history. A missing bound leaves that side open. `end`
+ * is exclusive, for a `started_at < end` bound, unless `endInclusive` says the range is closed,
+ * for `started_at <= end`.
+ */
+export function rangeReachesChunk(
+  chunks: ChunkTimeRange[],
+  range: { start?: Date | null; end?: Date | null; endInclusive?: boolean }
+): boolean {
+  const { start, end, endInclusive = false } = range;
+  return chunks.some(
+    (chunk) =>
+      (!start || chunk.end > start) &&
+      (!end || (endInclusive ? chunk.start <= end : chunk.start < end))
+  );
+}
+
+/**
  * started_at bound above which no sessions chunk is compressed - null when
  * nothing is compressed (or TimescaleDB is absent). Convenience for one-shot
  * callers that only need the boundary, not the per-chunk ranges.
@@ -1359,12 +1422,9 @@ export interface AggregateRefreshProgress {
 }
 
 /**
- * Get the date range of actual data in the database
- * Clamps earliest date to MIN_VALID_YEAR to avoid processing bogus historical data
- * (e.g., Emby sometimes returns dates like year 0001 for items with missing metadata)
+ * Earliest is clamped to the library date floor: a stored year 0001 or 1970
+ * date would otherwise turn a refresh into decades of empty batches.
  */
-const MIN_VALID_YEAR = 2015;
-
 async function getDataDateRange(): Promise<{ earliest: Date | null; latest: Date | null }> {
   const result = await db.execute(sql`
     SELECT
@@ -1383,13 +1443,12 @@ async function getDataDateRange(): Promise<{ earliest: Date | null; latest: Date
   let earliest: Date | null = row.earliest ? new Date(row.earliest) : null;
   const latest: Date | null = row.latest ? new Date(row.latest) : null;
 
-  // Clamp earliest date to MIN_VALID_YEAR to avoid processing bogus data
-  // Bad dates (year 0001, 1970, etc.) would cause massive unnecessary batch processing
-  if (earliest && earliest.getFullYear() < MIN_VALID_YEAR) {
+  if (earliest && !isPlausibleLibraryDate(earliest)) {
+    const shown = isNaN(earliest.getTime()) ? row.earliest : earliest.toISOString();
     console.warn(
-      `[TimescaleDB] Earliest date ${earliest.toISOString()} is before ${MIN_VALID_YEAR}, clamping to Jan 1 ${MIN_VALID_YEAR}`
+      `[TimescaleDB] Earliest date ${shown} is before ${LIBRARY_DATE_FLOOR_YEAR}, clamping to Jan 1 ${LIBRARY_DATE_FLOOR_YEAR}`
     );
-    earliest = new Date(Date.UTC(MIN_VALID_YEAR, 0, 1));
+    earliest = new Date(LIBRARY_DATE_FLOOR);
   }
 
   return { earliest, latest };
@@ -2840,7 +2899,7 @@ async function enableLibrarySnapshotsCompression(): Promise<void> {
  * Matches manual cleanup_old_chunks job retention period.
  */
 async function addLibrarySnapshotsRetention(): Promise<void> {
-  // Remove any existing policy first to ensure we update to 90 days
+  // Remove any existing policy first to ensure we update the interval
   // (add_retention_policy with if_not_exists won't change existing policies)
   try {
     await db.execute(sql`SELECT remove_retention_policy('library_snapshots', if_exists => true)`);
@@ -2848,7 +2907,11 @@ async function addLibrarySnapshotsRetention(): Promise<void> {
     // Ignore errors - policy may not exist
   }
   await db.execute(sql`
-    SELECT add_retention_policy('library_snapshots', INTERVAL '90 days', if_not_exists => true)
+    SELECT add_retention_policy(
+      'library_snapshots',
+      make_interval(days => ${LIBRARY_SNAPSHOT_RETENTION_DAYS}),
+      if_not_exists => true
+    )
   `);
 }
 

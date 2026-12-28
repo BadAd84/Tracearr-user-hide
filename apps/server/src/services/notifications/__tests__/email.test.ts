@@ -42,6 +42,7 @@ vi.mock('../emailBranding.js', () => ({
 import { createMockActiveSession } from '../../../test/fixtures.js';
 import { _resetTransportersForTests } from '../destinations/emailTransport.js';
 import { emailType, type EmailConfig, type EmailMessage } from '../destinations/email.js';
+import { kidsSession, mergedEpisodesAdded } from './fixtures.js';
 import type { NotificationEvent } from '../events.js';
 import type { RenderContext } from '../destinations/types.js';
 
@@ -216,6 +217,13 @@ describe('emailType.render', () => {
     });
   });
 
+  it('gives a merged batch the episode line as its subtitle and no quality lines', async () => {
+    const out = await render(mergedEpisodesAdded);
+    expect(out.html).toContain('6 episodes added: E05-E10');
+    expect(out.html).not.toContain('HEVC');
+    expect(out.html).not.toContain('TRUEHD 8ch');
+  });
+
   it('drops the poster when the proxy answers with a placeholder svg or throws', async () => {
     mockProxyImage.mockResolvedValueOnce({
       data: Buffer.from('<svg/>'),
@@ -273,6 +281,12 @@ describe('emailType.render', () => {
     expect(out.attachments).toEqual([]);
     expect(out.html).not.toContain('Open Tracearr');
     expect(out.html).toContain('Attic Plex');
+  });
+
+  it('names the non-main profile inline in a stream email', async () => {
+    const out = await render({ type: 'session_started', payload: kidsSession });
+    expect(out.html).toContain('connor (Kids) started watching Bluey - 2024');
+    expect(out.html).not.toMatch(/Profile<!-- -->:/);
   });
 
   it('renders a newsletter outcome with Tracearr as the sender', async () => {

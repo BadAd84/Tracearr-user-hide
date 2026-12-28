@@ -76,6 +76,7 @@ function createMockSession(overrides: Partial<Session> = {}): Session {
     geoAsnNumber: 7922,
     geoAsnOrganization: 'Comcast',
     isLocal: false,
+    profileId: null,
     profileName: null,
     playerName: 'Living Room TV',
     deviceId: 'device-123',
@@ -314,7 +315,7 @@ describe('Action Executor Registry', () => {
                 severity: context.rule.severity,
                 acknowledgedAt: null,
                 rule: { id: context.rule.id, name: context.rule.name, type: null },
-                session: undefined,
+                session: expect.objectContaining({ id: context.session.id }),
                 user: expect.objectContaining({
                   id: context.serverUser.id,
                   username: context.serverUser.username,
@@ -638,6 +639,68 @@ describe('Action Executor Registry', () => {
         });
       });
 
+      it('carries the episode numbers and season of a merged batch onto media_added', async () => {
+        const media = {
+          libraryItemId: 'episode-5',
+          ratingKey: 'episode-5-rk',
+          mediaId: 'episode-5-media',
+          parentTitle: 'Specials',
+          grandparentRatingKey: 'show-rk',
+          parentRatingKey: 'season-0-rk',
+          parentIndex: 0,
+          itemIndex: 5,
+          imdbId: null,
+          tmdbId: null,
+          tvdbId: null,
+          thumbPath: null,
+          title: 'Season 0',
+          grandparentTitle: 'Lycoris Recoil',
+          type: 'episode',
+          year: 2022,
+          libraryId: '1',
+          libraryName: 'Anime',
+          quality: {
+            resolution: '1080p',
+            dynamicRange: 'sdr',
+            videoCodec: 'H264',
+            audioCodec: 'AAC',
+            audioChannels: 2,
+            fileSize: 1_000_000_000,
+          },
+          addedEpisodeCount: 6,
+          addedEpisodeNumbers: [5, 6, 7, 8, 9, 10],
+          seasonMediaId: 'season-media',
+        };
+        const context: EvaluationContext = {
+          ...createMockContext({ rule: createMockRule({ kind: 'notification' }) }),
+          session: null,
+          serverUser: null,
+          media,
+          subjectKey: 'media:episode-5',
+          activeSessions: [],
+          recentSessions: [],
+          trigger: {
+            type: 'media.added',
+            at: new Date(),
+            server: { id: 'server-1', name: 'Test Server', type: 'plex' },
+            media,
+          },
+        };
+
+        await executeAction(context, { type: 'send', to: ['d1'] });
+
+        expect(enqueueCall().event).toEqual({
+          type: 'media_added',
+          payload: expect.objectContaining({
+            title: 'Season 0',
+            mediaType: 'episode',
+            addedEpisodeCount: 6,
+            addedEpisodeNumbers: [5, 6, 7, 8, 9, 10],
+            seasonMediaId: 'season-media',
+          }),
+        });
+      });
+
       it('keeps the violation shape for a policy run on a native trigger', async () => {
         const context = createMockContext({ rule: createMockRule({ kind: 'policy' }) });
         context.trigger = {
@@ -660,6 +723,20 @@ describe('Action Executor Registry', () => {
 
         const payload = enqueueCall().event.payload as ViolationWithDetails;
         expect(payload.server).toEqual({ id: 'server-1', name: 'Test Server', type: 'plex' });
+      });
+
+      it('carries the stream on the violation shape so a webhook can name it', async () => {
+        const context = createMockContext();
+
+        await executeAction(context, { type: 'send', to: ['d1'] });
+
+        const payload = enqueueCall().event.payload as ViolationWithDetails;
+        expect(payload.session).toMatchObject({
+          id: 'session-1',
+          mediaTitle: 'Test Movie',
+          mediaType: 'movie',
+          year: 2024,
+        });
       });
 
       it('keeps the violation shape for a trigger with no native event', async () => {
@@ -1246,7 +1323,11 @@ describe('Action Executor Registry', () => {
 
         const result = await executeAction(context, action);
 
-        expect(mockDeps.sendClientMessage).toHaveBeenCalledWith('s2', 'Warning!', expect.anything());
+        expect(mockDeps.sendClientMessage).toHaveBeenCalledWith(
+          's2',
+          'Warning!',
+          expect.anything()
+        );
         expect(result).toMatchObject({
           success: false,
           message: 'tofa can only show a message when it stops a stream',
@@ -1834,6 +1915,47 @@ describe('Action Executor Registry', () => {
 
       expect(await minutesOf('current')).toBe(30);
       expect(await minutesOf('total')).toBe(40);
+    });
+
+    it('renders minutes as the minutes played when a played_for trigger fired', async () => {
+      const context: EvaluationContext = {
+        ...createAccountContext(createMockServerUser({ lastActivityAt: fortyFiveDaysAgo })),
+        triggerNode: {
+          id: 'node-1',
+          type: 'session.played_for',
+          enabled: true,
+          params: { minutes: 240, pauseResets: true },
+        },
+        trigger: {
+          type: 'session.played_for',
+          at: new Date('2026-12-22T05:01:24.000Z'),
+          server: { id: 'server-1', name: 'Test Server', type: 'plex' },
+          serverUser: evaluationServerUser(createMockServerUser()),
+          session: createMockSession(),
+          ruleId: 'rule-1',
+          triggerNodeId: 'node-1',
+          playedMinutes: 241.4,
+          countStartedAt: new Date('2026-12-22T01:00:00.000Z'),
+        },
+      };
+
+      await executeActions(context, [{ type: 'send', to: ['d1'] }]);
+
+      expect(enqueueCall().event.payload).toMatchObject({ data: { minutes: 241 } });
+    });
+
+    it('names the trigger of a notification send that is not a violation, and not of a policy run', async () => {
+      const context = inactivityContext(createMockServerUser({ lastActivityAt: fortyFiveDaysAgo }));
+      const dataOf = async (kind: 'policy' | 'notification'): Promise<Record<string, unknown>> => {
+        (mockDeps.enqueueAutomationNotification as ReturnType<typeof vi.fn>).mockClear();
+        await executeActions({ ...context, rule: { ...context.rule, kind } }, [
+          { type: 'send', to: ['d1'] },
+        ]);
+        return (enqueueCall().event.payload as { data: Record<string, unknown> }).data;
+      };
+
+      expect(await dataOf('notification')).toMatchObject({ trigger: 'account.inactive_for' });
+      expect(await dataOf('policy')).not.toHaveProperty('trigger');
     });
 
     it('keys cooldowns per action type and lets other actions run', async () => {

@@ -15,6 +15,7 @@ import {
 } from '@tracearr/shared';
 import { db } from '../db/client.js';
 import { settings } from '../db/schema.js';
+import type { RepairCount } from '../jobs/importedLinkRepair.js';
 
 /** Default values for public settings (returned by GET /settings). */
 const PUBLIC_DEFAULTS: Settings = {
@@ -76,6 +77,9 @@ const INTERNAL_DEFAULTS = {
   // ISO 8601 - set once when pre-changeover snapshot history has been
   // regenerated in multi-version semantics; retires the growth fit clamp
   snapshotsNormalizedAt: null as string | null,
+  // ISO 8601 - set once when library history before the 2015 date floor has
+  // been dropped from library_snapshots and its aggregates
+  libraryHistoryFlooredAt: null as string | null,
   // Per-install Plex client identifier, generated on first boot. Scopes plex.tv
   // PINs to this deployment. Served to the web UI, so it is public, not secret.
   plexClientIdentifier: null as string | null,
@@ -95,6 +99,20 @@ const INTERNAL_DEFAULTS = {
   identityBackfillAutoAttempts: 0 as number,
   // The passes version the last finished identity walk ran; below the code's, the next sync tail queues one.
   identityPassesVersion: 0 as number,
+  // tofa servers whose plays stored without a profile have been linked to their profiles once.
+  profileBackfillDoneServers: [] as string[],
+  // Failed profile backfill runs per tofa server; the user sync stops queuing one at the cap.
+  profileBackfillFailedRuns: {} as Record<string, number>,
+  // The imported link repair: the version it last finished, automatic runs started for the
+  // version in attemptsResetFor, the aggregate refresh start not yet refreshed, and the servers
+  // the last automatic run held back.
+  importedLinkRepair: {
+    version: 0,
+    autoAttempts: 0,
+    attemptsResetFor: 0,
+    refreshFrom: null as string | null,
+    breaker: null as { at: string; servers: RepairCount[] } | null,
+  },
 };
 
 type InternalSettings = typeof INTERNAL_DEFAULTS;

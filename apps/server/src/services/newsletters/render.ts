@@ -1,5 +1,7 @@
 import {
   POSTER_IMAGE_SIZE,
+  SERVER_PROFILES,
+  SQUARE_POSTER_SIZE,
   assertNever,
   buildMediaServerItemUrl,
   isServerType,
@@ -63,6 +65,10 @@ export function formatWindowDate(date: Date, timeZone: string): string {
   }).format(date);
 }
 
+export function posterSizeOf(poster: PosterRef): { width: number; height: number } {
+  return poster.square ? SQUARE_POSTER_SIZE : POSTER_IMAGE_SIZE;
+}
+
 const POSTER_IMG = /<img\b[^>]*\bsrc="poster:([A-Za-z0-9_-]+)"[^>]*>/g;
 
 export function substitutePosterRefs(
@@ -78,22 +84,21 @@ export function substitutePosterRefs(
     const src =
       mode === 'inline'
         ? `cid:${cardId}`
-        : `${base}${buildProxyUrl({ serverId: poster.serverId, path: poster.thumbPath, ...POSTER_IMAGE_SIZE, fallback: 'poster', version: poster.version })}`;
+        : `${base}${buildProxyUrl({ serverId: poster.serverId, path: poster.thumbPath, ...posterSizeOf(poster), fallback: 'poster', version: poster.version })}`;
     return tag.replace(`src="poster:${cardId}"`, `src="${src}"`);
   });
 }
 
-/** Plex and tofa route through their hosted apps; a Jellyfin or Emby link opens on the server itself and needs an address members can reach. */
+/** A link into a vendor's hosted app works anywhere; one on the server itself needs an address members can reach. */
 function itemLinkBase(type: ServerType, server: ServerLink): string | null {
-  switch (type) {
-    case 'plex':
-    case 'tofa':
+  const itemLinks = SERVER_PROFILES[type].itemLinks;
+  switch (itemLinks) {
+    case 'hostedApp':
       return server.url;
-    case 'jellyfin':
-    case 'emby':
+    case 'serverAddress':
       return memberFacingUrl(server);
     default:
-      return assertNever(type);
+      return assertNever(itemLinks);
   }
 }
 

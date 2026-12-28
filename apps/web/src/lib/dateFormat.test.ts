@@ -7,11 +7,13 @@ import {
   formatDate,
   formatDuration,
   formatFilterDateRange,
+  formatHoursMinutes,
   formatHourOfDay,
   formatInterval,
   formatIsoDay,
   formatKpiHours,
   formatLastUpdated,
+  formatSeriesBucket,
   formatTrendDate,
   fromIsoDate,
   getDateRegion,
@@ -44,8 +46,14 @@ describe('resolveFormatLocale', () => {
     expect(resolveFormatLocale('en', 'DE', ['en-US'])).toBe('en-DE-u-ca-gregory-nu-latn');
   });
 
-  it('falls back to the country locale when the pair is missing', () => {
-    expect(resolveFormatLocale('en', 'BR', ['en-US'])).toBe('pt-BR-u-ca-gregory-nu-latn');
+  it('keeps the UI language when the pair is missing, taking only the week from the country', () => {
+    const locale = resolveFormatLocale('en', 'TR', ['en-US']);
+    expect(
+      new Intl.DateTimeFormat(locale, { weekday: 'long', timeZone: 'UTC' }).format(
+        Date.UTC(2026, 4, 18)
+      )
+    ).toBe('Monday');
+    expect(localeFirstDay(locale)).toBe(1);
   });
 
   it('automatic pairs the UI language with the browser country', () => {
@@ -105,6 +113,7 @@ describe('date format choices', () => {
     expect(new Set(samples).size).toBe(samples.length);
     expect(samples).not.toContain(sampleDate('en', 'auto'));
     expect(samples).toContain('17/05/2026 · 17 May 2026');
+    expect(samples).toContain('17.05.2026 · 17 May 2026');
   });
 
   it('keeps the saved region as its own row', () => {
@@ -266,6 +275,65 @@ describe('parseChartDate', () => {
   });
 });
 
+describe('formatSeriesBucket', () => {
+  const t = ((key: string, vars?: Record<string, unknown>) =>
+    vars ? `${key}:${JSON.stringify(vars)}` : key) as unknown as Parameters<
+    typeof formatSeriesBucket
+  >[4];
+  const dec = new Date(2025, 11, 1).getTime();
+  const jan = new Date(2026, 0, 1).getTime();
+  const meta = {
+    bucket: 'month' as const,
+    rangeStart: new Date(2025, 11, 21, 15, 42).toISOString(),
+    rangeEnd: new Date(2026, 0, 21, 15, 42).toISOString(),
+    partial: { first: true, last: true },
+    inProgress: true,
+  };
+
+  beforeEach(() => {
+    setDateRegion('US');
+    setTimeFormat('12h');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('names a whole bucket by its usual label', () => {
+    expect(formatSeriesBucket(jan, meta, null, null, t)).toBe('January 2026');
+    expect(formatSeriesBucket(jan, { ...meta, bucket: 'week' }, null, null, t)).toBe(
+      'common:labels.weekOf:{"date":"Jan 1, 2026"}'
+    );
+    expect(formatSeriesBucket(jan, { ...meta, bucket: '6hours' }, null, null, t)).toBe(
+      'Jan 1, 12 AM'
+    );
+  });
+
+  it('names the days a marked bucket covers, and says so far while the range is still filling', () => {
+    vi.useFakeTimers({ now: new Date(2026, 0, 21, 15, 52), toFake: ['Date'] });
+
+    expect(formatSeriesBucket(dec, meta, 'first', jan, t)).toBe(
+      'common:filters.dateBetween:{"from":"Dec 21, 2025","to":"Dec 31, 2025"}'
+    );
+    expect(formatSeriesBucket(jan, meta, 'last', null, t)).toBe(
+      'common:filters.dateBetween:{"from":"Jan 1, 2026","to":"Jan 21, 2026"} common:labels.soFar'
+    );
+  });
+
+  it('leaves out so far for a range that has ended', () => {
+    expect(formatSeriesBucket(jan, { ...meta, inProgress: false }, 'last', null, t)).toBe(
+      'common:filters.dateBetween:{"from":"Jan 1, 2026","to":"Jan 21, 2026"}'
+    );
+  });
+
+  it('gives a marked day bucket its times', () => {
+    const day = { ...meta, bucket: 'day' as const, inProgress: false };
+    expect(formatSeriesBucket(new Date(2026, 0, 21).getTime(), day, 'last', null, t)).toBe(
+      'common:filters.dateBetween:{"from":"Jan 21, 12:00 AM","to":"Jan 21, 3:42 PM"}'
+    );
+  });
+});
+
 describe('browserTimeZone', () => {
   it('reads the browser zone for a new row', () => {
     expect(browserTimeZone()).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
@@ -311,6 +379,19 @@ describe('formatDuration', () => {
 describe('formatKpiHours', () => {
   it('rounds milliseconds down to whole hours', () => {
     expect(formatKpiHours(655_200_000)).toBe('182h');
+  });
+
+  it('groups the thousands', () => {
+    expect(formatKpiHours(1251 * 3_600_000)).toBe('1,251h');
+  });
+});
+
+describe('formatHoursMinutes', () => {
+  it('prints hours and minutes with no day unit, and minutes alone under an hour', () => {
+    expect(formatHoursMinutes(0)).toBe('0m');
+    expect(formatHoursMinutes(180_000)).toBe('3m');
+    expect(formatHoursMinutes(6_360_000)).toBe('1h 46m');
+    expect(formatHoursMinutes(486_720_000)).toBe('135h 12m');
   });
 });
 

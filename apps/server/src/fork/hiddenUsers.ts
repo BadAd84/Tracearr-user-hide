@@ -146,6 +146,16 @@ export function withoutHiddenUsers<T extends { id: string; serverUserIds?: strin
   return users.filter((u) => !ids.has(u.id) && !(u.serverUserIds ?? []).some((id) => ids.has(id)));
 }
 
+/** Drop filter-option profiles (one row per server profile) whose account is hidden. */
+export function withoutHiddenProfiles<T extends { serverUserId?: string | null }>(
+  profiles: T[],
+  viewerUserId?: string
+): T[] {
+  const ids = hiddenAccountsFor(viewerUserId);
+  if (ids.size === 0) return profiles;
+  return profiles.filter((p) => !p.serverUserId || !ids.has(p.serverUserId));
+}
+
 /** Conditions excluding hidden sessions for a sessions alias; empty if nothing is hidden. */
 export function hiddenSessionConditions(alias = 's', viewerUserId?: string): SQL[] {
   const ids = [...hiddenAccountsFor(viewerUserId)];

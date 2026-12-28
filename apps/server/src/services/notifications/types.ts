@@ -11,7 +11,9 @@ import {
   parentName,
   qualityText,
   episodeHeadline,
+  episodeNumbersText,
 } from './formatters/media.js';
+import { getUserDisplayName, nameWithProfile } from './destinations/sessionText.js';
 import type {
   ViolationWithDetails,
   ActiveSession,
@@ -28,6 +30,7 @@ import type {
   NewsletterSendPayload,
   NotificationEvent,
   NotificationSource,
+  ServerEventPayload,
   TrustChangedPayload,
 } from './events.js';
 
@@ -60,6 +63,7 @@ export interface SessionContext {
  */
 export interface ServerContext {
   type: 'server_down' | 'server_up';
+  serverId: string;
   serverName: string;
   serverType?: ServerType;
 }
@@ -203,7 +207,7 @@ export const PayloadBuilders = {
   },
 
   fromSessionStarted(session: ActiveSession): NotificationPayload {
-    const userName = session.user.identityName ?? session.user.username;
+    const userName = nameWithProfile(getUserDisplayName(session), session.nonMainProfile);
     return {
       event: 'stream_started',
       title: 'Stream Started',
@@ -215,7 +219,7 @@ export const PayloadBuilders = {
   },
 
   fromSessionStopped(session: ActiveSession): NotificationPayload {
-    const userName = session.user.identityName ?? session.user.username;
+    const userName = nameWithProfile(getUserDisplayName(session), session.nonMainProfile);
     return {
       event: 'stream_stopped',
       title: 'Stream Stopped',
@@ -226,25 +230,25 @@ export const PayloadBuilders = {
     };
   },
 
-  fromServerDown(serverName: string, serverType?: ServerType): NotificationPayload {
+  fromServerDown(server: ServerEventPayload): NotificationPayload {
     return {
       event: 'server_down',
       title: 'Server Offline',
-      message: `${serverName} is not responding`,
+      message: `${server.serverName} is not responding`,
       severity: 'high',
       timestamp: new Date().toISOString(),
-      context: { type: 'server_down', serverName, serverType },
+      context: { type: 'server_down', ...server },
     };
   },
 
-  fromServerUp(serverName: string, serverType?: ServerType): NotificationPayload {
+  fromServerUp(server: ServerEventPayload): NotificationPayload {
     return {
       event: 'server_up',
       title: 'Server Online',
-      message: `${serverName} is back online`,
+      message: `${server.serverName} is back online`,
       severity: 'low',
       timestamp: new Date().toISOString(),
-      context: { type: 'server_up', serverName, serverType },
+      context: { type: 'server_up', ...server },
     };
   },
 
@@ -392,6 +396,14 @@ function sessionName(s: {
   return episodeHeadline(s.grandparentTitle, s.mediaTitle, s.seasonNumber, s.episodeNumber);
 }
 
+/** A merged batch prints every episode it carries, as `5-10`, rather than its lead's number. */
+function episodeVariable(payload: MediaEventPayload): string {
+  if (payload.addedEpisodeNumbers !== undefined) {
+    return episodeNumbersText(payload.addedEpisodeNumbers, '');
+  }
+  return payload.itemIndex === null ? '' : String(payload.itemIndex);
+}
+
 function mediaVariables(payload: MediaEventPayload): Record<string, string> {
   return {
     'media.title': payload.title,
@@ -399,7 +411,7 @@ function mediaVariables(payload: MediaEventPayload): Record<string, string> {
     'media.name': mediaHeadline(payload),
     'media.show': parentName(payload) ?? '',
     'media.season': payload.parentIndex === null ? '' : String(payload.parentIndex),
-    'media.episode': payload.itemIndex === null ? '' : String(payload.itemIndex),
+    'media.episode': episodeVariable(payload),
     'media.episodeCount':
       payload.addedEpisodeCount === undefined ? '' : String(payload.addedEpisodeCount),
     'media.type': payload.mediaType,
@@ -488,6 +500,7 @@ function variablesOf(event: NotificationEvent): Record<string, string> {
         'session.sourceVideoCodec': s.sourceVideoCodec ?? '',
         'session.seasonNumber': scalar(s.seasonNumber),
         'session.episodeNumber': scalar(s.episodeNumber),
+        'session.profile': s.nonMainProfile?.name ?? '',
         'server.name': s.server.name,
         'server.type': s.server.type,
         durationMinutes: s.durationMs === null ? '' : String(Math.round(s.durationMs / 60_000)),
@@ -594,9 +607,9 @@ export function toNotificationPayload(
       case 'session_stopped':
         return PayloadBuilders.fromSessionStopped(event.payload);
       case 'server_down':
-        return PayloadBuilders.fromServerDown(event.payload.serverName, event.payload.serverType);
+        return PayloadBuilders.fromServerDown(event.payload);
       case 'server_up':
-        return PayloadBuilders.fromServerUp(event.payload.serverName, event.payload.serverType);
+        return PayloadBuilders.fromServerUp(event.payload);
       case 'plugin_update_available': {
         const p = event.payload;
         return PayloadBuilders.fromPluginUpdate(

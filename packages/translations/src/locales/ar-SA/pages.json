@@ -48,6 +48,7 @@
       "codeExpired": "",
       "newCode": "",
       "refused": "",
+      "signInUnavailable": "",
       "notPermitted": ""
     }
   },
@@ -158,7 +159,8 @@
     "resources": {
       "system": "",
       "perServer": "",
-      "average": ""
+      "average": "",
+      "total": ""
     },
     "unknownLocation": "",
     "unknownQuality": "",
@@ -387,6 +389,7 @@
     "overallTrust": "",
     "serverScope": "",
     "allServers": "",
+    "allProfiles": "",
     "title": "",
     "editIdentity": "",
     "editIdentityDescription": "",
@@ -505,6 +508,7 @@
       "clearUsers": "",
       "clearPlatforms": "",
       "clearCountries": "",
+      "clearProfiles": "",
       "clearFilters": "",
       "selected_zero": "",
       "selected_one": "",
@@ -947,6 +951,9 @@
   },
   "activity": {
     "playsOverTime": "تشغيل عبر الوقت",
+    "hoursOverTime": "",
+    "totalHours": "",
+    "perPlay": "",
     "concurrentStreams": "البث المتزامن",
     "engagementBreakdown": "توزيع المشاركة",
     "howUsersEngage": "كيفية مشاركة المستخدمين مع المحتوى",
@@ -1102,7 +1109,8 @@
         "sourceVideoCodec": "",
         "seasonNumber": "",
         "episodeNumber": "",
-        "name": ""
+        "name": "",
+        "profile": ""
       },
       "server": {
         "name": "",
@@ -1453,9 +1461,18 @@
         "current": "",
         "total": ""
       },
+      "playedFor": {
+        "prefix": "",
+        "unit": "",
+        "pauseResets": ""
+      },
       "inactiveFor": {
         "prefix": "",
         "daysLabel": "",
+        "unit": ""
+      },
+      "mediaAdded": {
+        "prefix": "",
         "unit": ""
       },
       "rows": {
@@ -1574,12 +1591,16 @@
         "sessionPaused": "",
         "sessionHeldFor": "",
         "sessionHeldForTotal": "",
+        "sessionPlayedFor": "",
+        "sessionPlayedForReset": "",
         "sessionWatched": "",
         "accountInactiveFor": "",
         "accountNewDevice": "",
         "accountTrustChanged": "",
         "accountMediaDownloaded": "",
         "mediaAdded": "",
+        "mediaAddedNoWait": "",
+        "mediaAddedWait": "",
         "mediaUpgraded": "",
         "serverDown": "",
         "serverUp": "",
@@ -2218,6 +2239,11 @@
         "description": "",
         "keywords": ""
       },
+      "stop-continuous-play": {
+        "name": "",
+        "description": "",
+        "keywords": ""
+      },
       "media-added": {
         "name": "",
         "description": "",
@@ -2348,6 +2374,11 @@
           "synonyms": ""
         },
         "sessionHeldFor": {
+          "label": "",
+          "description": "",
+          "synonyms": ""
+        },
+        "sessionPlayedFor": {
           "label": "",
           "description": "",
           "synonyms": ""
@@ -2791,7 +2822,16 @@
     "dailyUsageDesc": "متوسط معدل البتات وعدد الجلسات بمرور الوقت",
     "noData": "لا تتوفر بيانات عرض النطاق الترددي",
     "topPeopleTitle": "",
-    "topPeopleCaption": ""
+    "topPeopleCaption": "",
+    "peakCombined": "",
+    "peakCombinedDesc": "",
+    "hoursByBitrate": "",
+    "streamScope": "",
+    "remoteStreams": "",
+    "allStreams": "",
+    "shareOfStreaming": "",
+    "bandRange": "",
+    "streamsAtPeak_other": ""
   },
   "statsUsers": {
     "noActivity": "لا يوجد نشاط بعد",

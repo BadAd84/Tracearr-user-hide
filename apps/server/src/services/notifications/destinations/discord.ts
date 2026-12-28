@@ -6,7 +6,12 @@ import {
   isPlacedLocal,
   LOCAL_NETWORK_COUNTRY,
 } from '@tracearr/shared';
-import { mediaHeadline, mediaSubtitle, qualityMoves } from '../formatters/media.js';
+import {
+  addedEpisodesLine,
+  mediaHeadline,
+  mediaSubtitle,
+  qualityMoves,
+} from '../formatters/media.js';
 import { formatPluginUpdateMessage } from '../formatters/pluginUpdate.js';
 import { formatServerUpdateMessage, formatTracearrUpdateMessage } from '../formatters/updates.js';
 import {
@@ -26,6 +31,7 @@ import {
   getUserDisplayName,
 } from './sessionText.js';
 import type {
+  ActiveSession,
   MediaAddedContext,
   MediaUpgradedContext,
   NotificationPayload,
@@ -108,23 +114,22 @@ function buildViolationEmbed(payload: NotificationPayload, ctx: ViolationContext
   };
 }
 
+function sessionFields(session: ActiveSession, mediaTitle: string): DiscordField[] {
+  return [
+    { name: 'User', value: getUserDisplayName(session), inline: true },
+    ...(session.nonMainProfile
+      ? [{ name: 'Profile', value: session.nonMainProfile.name, inline: true }]
+      : []),
+    { name: 'Media', value: mediaTitle, inline: true },
+  ];
+}
+
 function buildSessionStartedEmbed(payload: NotificationPayload, ctx: SessionContext): DiscordEmbed {
   const { session } = ctx;
   const { title: mediaTitle, subtitle } = getMediaDisplay(session);
   const playbackType = getPlaybackType(session);
 
-  const fields: DiscordField[] = [
-    {
-      name: 'User',
-      value: getUserDisplayName(session),
-      inline: true,
-    },
-    {
-      name: 'Media',
-      value: mediaTitle,
-      inline: true,
-    },
-  ];
+  const fields = sessionFields(session, mediaTitle);
 
   if (subtitle) {
     fields.push({ name: 'Episode', value: subtitle, inline: true });
@@ -162,18 +167,7 @@ function buildSessionStoppedEmbed(payload: NotificationPayload, ctx: SessionCont
   const { title: mediaTitle, subtitle } = getMediaDisplay(session);
   const durationStr = session.durationMs ? formatDuration(session.durationMs) : 'Unknown';
 
-  const fields: DiscordField[] = [
-    {
-      name: 'User',
-      value: getUserDisplayName(session),
-      inline: true,
-    },
-    {
-      name: 'Media',
-      value: mediaTitle,
-      inline: true,
-    },
-  ];
+  const fields = sessionFields(session, mediaTitle);
 
   if (subtitle) {
     fields.push({ name: 'Episode', value: subtitle, inline: true });
@@ -264,9 +258,9 @@ function linkField(links: { label: string; url: string }[]): DiscordField[] {
 }
 
 /**
- * A season says how many episodes came with it, an episode says which episode it is, and
- * everything else says it arrived. The parent is in the title, so the description carries
- * the item's own name.
+ * A season or a merged batch says how many episodes came with it, an episode says which
+ * episode it is, and everything else says it arrived. The parent is in the title, so the
+ * description carries the item's own name.
  */
 function buildMediaAddedEmbed(
   payload: NotificationPayload,
@@ -274,11 +268,7 @@ function buildMediaAddedEmbed(
   links: { label: string; url: string }[]
 ): DiscordEmbed {
   const subtitle = mediaSubtitle(ctx);
-  const count =
-    ctx.addedEpisodeCount === undefined || ctx.addedEpisodeCount === 0
-      ? null
-      : `${String(ctx.addedEpisodeCount)} ${ctx.addedEpisodeCount === 1 ? 'episode' : 'episodes'} added`;
-  const lines = [subtitle === null ? null : `**${subtitle}**`, count].filter(
+  const lines = [subtitle === null ? null : `**${subtitle}**`, addedEpisodesLine(ctx)].filter(
     (line): line is string => line !== null
   );
 

@@ -15,7 +15,12 @@ import type { ListMeta } from './listQuery.js';
 import type { UpgradeWarning } from './releaseNotes.js';
 import type { ResolutionBucket } from './resolution.js';
 import type { ServerType } from './serverTypes.js';
-import type { LibraryMediaType, PlaysMediaGroup, statPeriodSchema } from './schemas.js';
+import type {
+  LibraryMediaType,
+  PlaysMediaGroup,
+  SeriesBucket,
+  statPeriodSchema,
+} from './schemas.js';
 import type { z } from 'zod';
 import type { LOGIN_ACCESS } from './constants.js';
 
@@ -227,6 +232,8 @@ export interface ServerUserFullDetail {
     total: number;
     hasMore: boolean;
   };
+  /** The profiles of the identity's accounts, removed ones included */
+  profiles: ProfileFilterOption[];
   locations: UserLocation[];
   devices: UserDevice[];
   violations: {
@@ -346,8 +353,37 @@ export interface SetupStatus {
     /** SSO-only is hiding the owner's and admins' other methods; /login?all shows them. */
     ssoOnly: boolean;
   };
-  memberLoginServers: { id: string; name: string; type: ServerType; quickConnect: boolean }[];
+  memberLoginServers: {
+    id: string;
+    name: string;
+    type: ServerType;
+    /** A code the member approves on the server: Jellyfin's Quick Connect, Silo's pairing */
+    codeSignIn: boolean;
+    passwordSignIn: boolean;
+  }[];
 }
+
+/** What a Silo sign-in code is for: adding a server, replacing its key, or linking the owner's own account */
+export type SiloPairPurpose = 'add-server' | 'rekey' | 'link';
+
+export interface SiloPairStart {
+  handle: string;
+  userCode: string;
+  /** verification_uri_complete, on the server's public URL origin when Tracearr has one */
+  link: string;
+  expiresIn: number;
+  interval: number;
+}
+
+export type SiloPairCheck =
+  | { status: 'pending'; opened: boolean }
+  | { status: 'expired' }
+  | { status: 'not-admin' }
+  | { status: 'needs-pin'; wrongPin: boolean }
+  | { status: 'pin-locked' }
+  | { status: 'added'; server: Server; canStopStreams: boolean }
+  | { status: 'rekeyed'; oldKeyLeft: boolean }
+  | { status: 'linked' };
 
 // Session types
 export type SessionState = 'playing' | 'paused' | 'stopped';
@@ -486,6 +522,14 @@ export const DEFAULT_STREAM_DETAILS: StreamDetailFields = {
   subtitleInfo: null,
 };
 
+/** A profile other than its account's main one, as screens show it */
+export interface NonMainProfile {
+  name: string;
+  thumbUrl: string | null;
+  /** The server no longer lists the profile; its plays keep the last name it had */
+  removed: boolean;
+}
+
 export interface Session extends StreamDetailFields {
   id: string;
   serverId: string;
@@ -537,8 +581,18 @@ export interface Session extends StreamDetailFields {
   geoAsnOrganization: string | null;
   // A local network session; its geo fields hold its server's location when one is set
   isLocal: boolean;
-  /** The profile that played, where one account holds several (tofa); null elsewhere */
+  /**
+   * Tracearr's server_profiles id for the profile that played, where one account holds several
+   * (tofa); null elsewhere. The server's own id for it is MediaSession.user.profileId.
+   */
+  profileId: string | null;
+  /** The profile's current name, else the name stored with the play */
   profileName: string | null;
+  /**
+   * The profile that played, when it is not its account's main profile. A main profile shows as
+   * the account, so it is never set for one.
+   */
+  nonMainProfile?: NonMainProfile;
   playerName: string | null; // Friendly device name
   deviceId: string | null; // Unique device identifier (machineIdentifier)
   product: string | null; // Product/app name (e.g., "Plex for iOS")
@@ -803,6 +857,19 @@ export interface PlayStats {
   serverId: string;
   /** Present only with groupBy=mediaType */
   mediaType?: PlaysMediaGroup;
+  /** Summed watch time of the counted sessions; present only with buckets=range */
+  durationMs?: number;
+}
+
+/** The bucket a series was drawn in and which of its end buckets the range covers only part of. */
+export interface SeriesMeta {
+  bucket: SeriesBucket;
+  rangeStart: string | null;
+  /** The earlier of the range end and now */
+  rangeEnd: string;
+  partial: { first: boolean; last: boolean };
+  /** True when the range runs up to the moment the request was answered, so its last bucket is still filling */
+  inProgress: boolean;
 }
 
 export interface UserStats {
@@ -958,6 +1025,17 @@ export interface UserRangeStats {
   serverPeakHour: number | null;
   personPeakHour: number | null;
   mediaTypeSplit: { movie: number; episode: number; track: number; other: number };
+  /** Plays and watch time per profile, for the profiles with a play in the range */
+  profiles: {
+    profileId: string;
+    name: string;
+    removed: boolean;
+    /** The account's main profile, which shows as the account */
+    main: boolean;
+    accountUsername: string;
+    plays: number;
+    watchMs: number;
+  }[];
   /** Top 6 */
   topGenres: { genre: string; plays: number }[];
   /** Top 5 */
@@ -1055,8 +1133,8 @@ export interface ServerResourceDataPoint {
   timespan: number;
   /** System-wide CPU utilization percentage; null when the source cannot see the host (non-Linux plugin hosts) */
   hostCpuUtilization: number | null;
-  /** Media server process CPU utilization percentage */
-  processCpuUtilization: number;
+  /** Media server process CPU utilization percentage; null when the server reports none for its process (Silo) */
+  processCpuUtilization: number | null;
   /** System-wide memory utilization percentage; null when the source cannot see the host */
   hostMemoryUtilization: number | null;
   /** Media server process memory utilization percentage */
@@ -1451,8 +1529,8 @@ export interface PlaybackReportingImportResult {
   }[];
 }
 
-// tofa watch history import types
-export interface TofaImportProgress {
+/** A server's own watch history import */
+export interface ServerHistoryImportProgress {
   serverId: string;
   status: 'idle' | 'waiting' | 'fetching' | 'processing' | 'retrying' | 'complete' | 'error';
   fetchedRecords: number;
@@ -1473,7 +1551,7 @@ export interface TofaImportProgress {
   retry?: ImportRetry;
 }
 
-export interface TofaImportResult {
+export interface ServerHistoryImportResult {
   /** Always true: a failed import throws */
   success: true;
   imported: number;
@@ -1552,7 +1630,7 @@ export interface ServerToClientEvents {
   'import:progress': (progress: TautulliImportProgress) => void;
   'import:jellystat:progress': (progress: JellystatImportProgress) => void;
   'import:playbackreporting:progress': (progress: PlaybackReportingImportProgress) => void;
-  'import:tofa:progress': (progress: TofaImportProgress) => void;
+  'import:server-history:progress': (progress: ServerHistoryImportProgress) => void;
   'maintenance:progress': (progress: MaintenanceJobProgress) => void;
   'library:sync:progress': (progress: LibrarySyncProgress) => void;
   'tasks:updated': (tasks: RunningTask[]) => void;
@@ -1612,7 +1690,7 @@ export interface UserDevice {
 }
 
 export type MediaDownloadSource =
-  'activity_log' | 'emby_sync' | 'plex' | 'jellyfin_transcode' | 'tofa';
+  'activity_log' | 'emby_sync' | 'plex' | 'jellyfin_transcode' | 'tofa' | 'silo';
 
 export interface MediaDownloadRow {
   id: string;
@@ -1623,6 +1701,8 @@ export interface MediaDownloadRow {
   username: string | null;
   identityName: string | null;
   thumbUrl: string | null;
+  /** The profile that downloaded, when it is not the account's main one */
+  nonMainProfile?: NonMainProfile;
   libraryItemId: string | null;
   mediaId: string | null;
   title: string;
@@ -1733,6 +1813,20 @@ export interface UserFilterOption {
 }
 
 /**
+ * Profile option for the profile filter, grouped by its account in the dropdown.
+ */
+export interface ProfileFilterOption {
+  id: string;
+  name: string;
+  serverUserId: string;
+  accountUsername: string;
+  serverName: string;
+  /** The account's main profile, which shows as the account */
+  main: boolean;
+  removed: boolean;
+}
+
+/**
  * Server option for server filter dropdown.
  */
 export interface ServerFilterOption {
@@ -1768,6 +1862,8 @@ export interface HistoryFilterOptions {
   cities: FilterOptionItem[];
   /** Available users (with avatar info) */
   users: UserFilterOption[];
+  /** Profiles on the selected servers, removed ones included */
+  profiles: ProfileFilterOption[];
   /** Available servers (optional, included when requested) */
   servers?: ServerFilterOption[];
 }
@@ -1776,7 +1872,10 @@ export interface HistoryFilterOptions {
  * Extended filter options for rules builder.
  * Includes all countries with session indicators and servers.
  */
-export interface AutomationFilterOptions extends Omit<HistoryFilterOptions, 'countries'> {
+export interface AutomationFilterOptions extends Omit<
+  HistoryFilterOptions,
+  'countries' | 'profiles'
+> {
   /** All countries with session activity indicator */
   countries: CountryOption[];
   /** Available servers */
@@ -2283,7 +2382,10 @@ export type MaintenanceJobType =
   | 'backfill_session_identity'
   | 'remove_import_duplicates'
   | 'link_imported_history'
-  | 'sync_server_locations';
+  | 'sync_server_locations'
+  | 'backfill_tofa_profiles'
+  | 'repair_imported_links'
+  | 'trim_pre_floor_library_history';
 
 export type MaintenanceJobStatus = 'idle' | 'waiting' | 'running' | 'complete' | 'error';
 
@@ -2322,7 +2424,7 @@ export type RunningTaskType =
   | 'tautulli_import'
   | 'jellystat_import'
   | 'playback_reporting_import'
-  | 'tofa_import'
+  | 'server_history_import'
   | 'image_precache'
   | 'maintenance';
 
@@ -2645,6 +2747,47 @@ export interface BandwidthSummary {
   totalHours: number;
   /** Per-server KPI breakdown keyed by server ID (present when multiple servers selected) */
   byServer?: Record<string, BandwidthSummaryServerKpis>;
+}
+
+/** The most streams running at once in a bucket of /stats/concurrent, split by playback decision. */
+export interface ConcurrentStreamsPoint {
+  /** Bucket start as an instant */
+  hour: string;
+  total: number;
+  direct: number;
+  directStream: number;
+  /** Every transcode, audio-only ones included. */
+  transcode: number;
+  /** The audio-only part of `transcode`. */
+  audioTranscode: number;
+}
+
+/** The highest total of the bitrates of streams running at one moment within a bucket. */
+export interface PeakBitratePoint {
+  /** Bucket start, local to the request timezone */
+  date: string;
+  peakKbps: number;
+  /** The instant the peak began, ISO 8601 */
+  peakAt: string;
+  /** Streams running at that instant */
+  streams: number;
+}
+
+/** Time the combined bitrate spent in each band of equal width over the range. */
+export interface HoursByBitrate {
+  stepKbps: number;
+  /** Empty when no stream in the range has a bitrate */
+  bands: { fromKbps: number; seconds: number }[];
+  /** Time with at least one stream running */
+  streamingSeconds: number;
+}
+
+export interface BandwidthPeakResponse {
+  combined: PeakBitratePoint[];
+  /** Empty unless more than one server has streams in the range */
+  byServer: { serverId: string; points: PeakBitratePoint[] }[];
+  hoursByBitrate: HoursByBitrate;
+  meta: SeriesMeta;
 }
 
 // =============================================================================

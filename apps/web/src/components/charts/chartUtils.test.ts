@@ -1,6 +1,6 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import Highcharts from 'highcharts';
-import { buildPerServerSeries, chartLang } from './chartUtils';
+import { baseChartOptions, buildPerServerSeries, chartLang } from './chartUtils';
 
 vi.mock('@tracearr/translations', () => ({
   getCurrentLanguage: () => 'en',
@@ -46,9 +46,13 @@ describe('buildPerServerSeries', () => {
     expect(beta.data[1]?.[1]).toBe(8);
   });
 
-  it('defaults to type=area and stacking=normal', () => {
+  it('defaults to type=area and stacks areas and columns but not lines', () => {
     const series = buildPerServerSeries(rows, servers, (r) => [0, r.count]);
     expect(series[0]).toMatchObject({ type: 'area', stacking: 'normal' });
+    const columns = buildPerServerSeries(rows, servers, (r) => [0, r.count], { type: 'column' });
+    expect(columns[0]).toMatchObject({ stacking: 'normal' });
+    const lines = buildPerServerSeries(rows, servers, (r) => [0, r.count], { type: 'line' });
+    expect(lines[0]).not.toHaveProperty('stacking');
   });
 
   it('respects type=column override', () => {
@@ -75,6 +79,44 @@ describe('buildPerServerSeries', () => {
   it('returns an empty array when no servers are provided', () => {
     const series = buildPerServerSeries(rows, [], (r) => [0, r.count]);
     expect(series).toHaveLength(0);
+  });
+});
+
+describe('baseChartOptions', () => {
+  it('builds the frame every chart shares', () => {
+    expect(baseChartOptions({ type: 'pie', height: 200 })).toEqual({
+      chart: {
+        backgroundColor: 'transparent',
+        style: { fontFamily: 'inherit' },
+        reflow: true,
+        type: 'pie',
+        height: 200,
+      },
+      title: { text: undefined },
+      credits: { enabled: false },
+    });
+  });
+});
+
+describe('buildPerServerSeries with x positions', () => {
+  it('aligns per-server data to the given x positions with nulls for missing rows', () => {
+    const series = buildPerServerSeries(
+      [
+        { serverId: 'a', i: 0, v: 5 },
+        { serverId: 'a', i: 2, v: 7 },
+        { serverId: 'b', i: 1, v: 3 },
+      ],
+      [
+        { id: 'a', name: 'A', color: null },
+        { id: 'b', name: 'B', color: '#fff' },
+      ],
+      (r) => [r.i, r.v],
+      { xs: [0, 1, 2], yAxis: 0 }
+    );
+    expect(series).toMatchObject([
+      { name: 'A', yAxis: 0, data: [5, null, 7] },
+      { name: 'B', color: '#fff', yAxis: 0, data: [null, 3, null] },
+    ]);
   });
 });
 
