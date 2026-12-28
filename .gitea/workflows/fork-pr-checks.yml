@@ -35,5 +35,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm lint
           pnpm typecheck
-          pnpm --filter @tracearr/server exec vitest run
+          # --retry=1 for the same reason as fork-sync.yml: upstream's 10s
+          # timeout tests flake when two CI jobs share the runner.
+          pnpm --filter @tracearr/server exec vitest run --retry=1
           pnpm --filter @tracearr/web test
