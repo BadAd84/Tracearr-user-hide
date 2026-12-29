@@ -1,6 +1,12 @@
-# Fork: PR checks for fixer-bot branches. Runs the full verification with the
+# Fork: PR checks for agent branches. Runs the full verification with the
 # private fork tests, so a dropped hook line fails here before anything merges.
 name: Fork PR checks
+
+# Serialise with fork-sync (and other pushes): the shared runner flakes two
+# concurrent test suites (see the comment in fork-sync.yml).
+concurrency:
+  group: fork-ci
+  cancel-in-progress: false
 
 on:
   pull_request:
@@ -26,7 +32,7 @@ jobs:
 
       - name: Fetch the private fork-test suite
         run: |
-          git clone --depth 1 "https://tracearr-ci:${{ secrets.FORK_CI_TOKEN }}@gitea.ots-int.net/ots/tracearr-fork-private.git" /tmp/private
+          git clone --depth 1 "https://tracearr-ci:${{ secrets.FORK_CI_TOKEN }}@gitea.ots-int.net/Adam/tracearr-fork-private.git" /tmp/private
           mkdir -p apps/server/src/fork/__tests__
           cp /tmp/private/fork-tests/*.ts apps/server/src/fork/__tests__/
 
@@ -35,5 +41,8 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm lint
           pnpm typecheck
-          pnpm --filter @tracearr/server exec vitest run
-          pnpm --filter @tracearr/web test
+          # --retry=1 --testTimeout=30000 for the same reason as fork-sync.yml:
+          # upstream's 10s (server) and 5s (web) timeouts flake when two CI
+          # jobs share the runner.
+          pnpm --filter @tracearr/server exec vitest run --retry=1 --testTimeout=30000
+          pnpm --filter @tracearr/web exec vitest run --retry=1 --testTimeout=30000

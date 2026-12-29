@@ -1,7 +1,9 @@
 # Fork: publish ghcr.io/<owner>/tracearr-user-hide images and a matching GitHub
 # release. Tags follow upstream: :latest, :X.Y.Z, :X.Y, :X and :supervised,
-# :supervised-X.Y.Z. Runs on GitHub when a release tag arrives via the Gitea
-# push mirror, or by hand. Gitea runs its own sync in .gitea/workflows.
+# :supervised-X.Y.Z. Runs on GitHub when a release tag arrives from the Gitea
+# sync job (or a Senior push); there is no push mirror on the Gitea repo
+# (OTS-3636): the sync job pushes main and the tag straight to this repo.
+# Gitea runs its own sync in .gitea/workflows.
 name: Fork image
 
 on:
