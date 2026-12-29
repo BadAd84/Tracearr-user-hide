@@ -196,10 +196,14 @@ jobs:
                   # Same rule as fork-sync broken: the opening run writes the
                   # key into the issue body, later runs into comments; either
                   # matching counts as "already reported".
-                  standing = {(alarm[0].get('body') or '').splitlines()[0:1]}
+                  def first_line(text):
+                      lines = (text or '').splitlines()
+                      return lines[0] if lines else ''
+
+                  standing = {first_line(alarm[0].get('body'))}
                   comments = list_comments(alarm[0]['number'])
                   if comments:
-                      standing.add((comments[-1].get('body') or '').splitlines()[0:1])
+                      standing.add(first_line(comments[-1].get('body')))
                   if key in standing:
                       print('Alarm #' + str(alarm[0]['number'])
                             + ' already carries this key; not commenting again.')

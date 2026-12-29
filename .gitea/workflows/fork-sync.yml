@@ -611,10 +611,14 @@ jobs:
               # one has commented yet, in the issue body the opening run
               # wrote. Either matching means this exact problem is already
               # on the alarm: one problem, one comment.
-              standing = {(existing[0].get('body') or '').splitlines()[0:1]}
+              def first_line(text):
+                  lines = (text or '').splitlines()
+                  return lines[0] if lines else ''
+
+              standing = {first_line(existing[0].get('body'))}
               comments = list_comments(n)
               if comments:
-                  standing.add((comments[-1].get('body') or '').splitlines()[0:1])
+                  standing.add(first_line(comments[-1].get('body')))
               if key in standing:
                   print('Alarm #' + str(n) + ' already carries this key ("'
                         + key + '"); not commenting again.')
