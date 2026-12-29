@@ -193,11 +193,16 @@ jobs:
               body = (key + '\n' + problem
                       + '\n\nThis alarm closes itself when the newest tag builds green again.')
               if alarm:
+                  # Same rule as fork-sync broken: the opening run writes the
+                  # key into the issue body, later runs into comments; either
+                  # matching counts as "already reported".
+                  standing = {(alarm[0].get('body') or '').splitlines()[0:1]}
                   comments = list_comments(alarm[0]['number'])
-                  newest_body = (comments[-1].get('body') or '') if comments else ''
-                  if newest_body.splitlines()[0:1] == [key]:
+                  if comments:
+                      standing.add((comments[-1].get('body') or '').splitlines()[0:1])
+                  if key in standing:
                       print('Alarm #' + str(alarm[0]['number'])
-                            + ' newest comment already carries this key; not commenting again.')
+                            + ' already carries this key; not commenting again.')
                   else:
                       gitea('/repos/' + repo + '/issues/' + str(alarm[0]['number']) + '/comments',
                             {'body': body})

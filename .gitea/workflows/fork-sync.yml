@@ -607,10 +607,16 @@ jobs:
           existing = [i for i in list_open_issues() if i['title'] == title]
           if existing:
               n = existing[0]['number']
+              # The standing key lives in the newest comment AND, while no
+              # one has commented yet, in the issue body the opening run
+              # wrote. Either matching means this exact problem is already
+              # on the alarm: one problem, one comment.
+              standing = {(existing[0].get('body') or '').splitlines()[0:1]}
               comments = list_comments(n)
-              newest = (comments[-1].get('body') or '') if comments else ''
-              if newest.splitlines()[0:1] == [key]:
-                  print('Alarm #' + str(n) + ' newest comment already carries this key ("'
+              if comments:
+                  standing.add((comments[-1].get('body') or '').splitlines()[0:1])
+              if key in standing:
+                  print('Alarm #' + str(n) + ' already carries this key ("'
                         + key + '"); not commenting again.')
                   raise SystemExit(0)
               api('/repos/' + repo + '/issues/' + str(n) + '/comments', {'body': body})
