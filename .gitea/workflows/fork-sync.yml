@@ -528,6 +528,12 @@ jobs:
           MERGED: ${{ steps.merge.outputs.merged }}
           CONFLICTED: ${{ steps.merge.outputs.conflicted }}
           FAIL_REASON: ${{ steps.ghcheck.outputs.reason }}
+          S_MERGE: ${{ steps.merge.outcome }}
+          S_CAPTURE: ${{ steps.capture.outcome }}
+          S_GATES: ${{ steps.gates.outcome }}
+          S_PUSH_GITEA: ${{ steps.push_gitea.outcome }}
+          S_PUSH_GITHUB: ${{ steps.push_github.outcome }}
+          S_GHCHECK: ${{ steps.ghcheck.outcome }}
         run: |
           python3 - <<'PY'
           import json, os, urllib.request
@@ -545,36 +551,70 @@ jobs:
               return json.load(urllib.request.urlopen(req))
 
           def list_open_issues():
-              # Paged past Gitea's 50-item default page cap (blocker 4).
-              out, page = [], 1
+              # Paged past Gitea's 50-item default page cap (blocker 4). The
+              # seen-set stops the loop even if a server ever ignores paging.
+              out, page, seen = [], 1, set()
               while True:
                   batch = api('/repos/' + repo + '/issues?state=open&type=issues&limit=50&page=' + str(page))
                   if not batch:
                       break
+                  ids = {i['number'] for i in batch}
+                  if ids <= seen:
+                      break
+                  seen |= ids
                   out.extend(batch)
                   if len(batch) < 50:
                       break
                   page += 1
               return out
 
+          def list_comments(issue_number):
+              # ONE unpaged request: on Gitea 1.27.3 the comments endpoint
+              # ignores limit/page and always returns every comment (verified
+              # live, OTS-3636 re-review 2026-12-28), so paging here would
+              # loop forever once an issue passes 50 comments.
+              return api('/repos/' + repo + '/issues/' + str(issue_number) + '/comments')
+
           dry = os.environ.get('DRY_RUN') == 'true'
           title = 'webhook test: fork-sync broken (dry-run test)' if dry else 'fork-sync broken'
-          state = ('tag=' + os.environ.get('TAG', '?')
-                   + ' merged=' + str(os.environ.get('MERGED'))
-                   + ' conflicted=' + str(os.environ.get('CONFLICTED'))
-                   + (' (dry run)' if dry else ''))
+
+          # Stable "kind of problem": the first step that failed, in pipeline
+          # order. The dedup key must never carry per-run detail (ages, SHAs,
+          # run urls) or every failure looks new (re-review blocker, 12-28).
+          phase = 'setup'
+          for env_name, name in (('S_MERGE', 'merge'),
+                                 ('S_CAPTURE', 'conflict capture'),
+                                 ('S_GATES', 'gates'),
+                                 ('S_PUSH_GITEA', 'push to Gitea'),
+                                 ('S_PUSH_GITHUB', 'push to GitHub'),
+                                 ('S_GHCHECK', 'GitHub-lag check')):
+              if os.environ.get(env_name) == 'failure':
+                  phase = name
+                  break
+          key = title + ': ' + os.environ.get('TAG', '?') + ' failed at ' + phase + '.'
+
+          detail = ('tag=' + os.environ.get('TAG', '?')
+                    + ' merged=' + str(os.environ.get('MERGED'))
+                    + ' conflicted=' + str(os.environ.get('CONFLICTED'))
+                    + (' (dry run)' if dry else ''))
           fail_reason = (os.environ.get('FAIL_REASON') or '').strip()
           if fail_reason:
-              state += ' | ' + fail_reason
-          body = ('The fork-sync job failed (' + state + ').\nRun: ' + run_url
+              detail += ' | ' + fail_reason
+          body = (key + '\nRun: ' + run_url + '\nDetail: ' + detail
                   + '\n\nThis issue is the one standing alarm for the sync job; it closes '
-                    'itself on the next successful run.')
+                    'itself when a run lands the tag (or finds it landed with GitHub in step).')
 
           existing = [i for i in list_open_issues() if i['title'] == title]
           if existing:
-              api('/repos/' + repo + '/issues/' + str(existing[0]['number']) + '/comments',
-                  {'body': body})
-              print('Updated existing issue #' + str(existing[0]['number']) + '.')
+              n = existing[0]['number']
+              comments = list_comments(n)
+              newest = (comments[-1].get('body') or '') if comments else ''
+              if newest.splitlines()[0:1] == [key]:
+                  print('Alarm #' + str(n) + ' newest comment already carries this key ("'
+                        + key + '"); not commenting again.')
+                  raise SystemExit(0)
+              api('/repos/' + repo + '/issues/' + str(n) + '/comments', {'body': body})
+              print('Updated existing issue #' + str(n) + '.')
           else:
               api('/repos/' + repo + '/issues', {'title': title, 'body': body})
               print('Opened issue "' + title + '".')

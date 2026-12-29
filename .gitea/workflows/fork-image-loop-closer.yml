@@ -69,30 +69,29 @@ jobs:
                       and r['head_branch'] == tag]
 
           def list_comments(issue_number):
-              # Paged: comments also cap at 50 per page (blocker 4).
-              comments, page = [], 1
-              while True:
-                  batch = gitea('/repos/' + repo + '/issues/' + str(issue_number)
-                                + '/comments?limit=50&page=' + str(page))
-                  if not batch:
-                      break
-                  comments.extend(batch)
-                  if len(batch) < 50:
-                      break
-                  page += 1
-              return comments
+              # ONE unpaged request. On Gitea 1.27.3 the comments endpoint
+              # IGNORES limit/page and always returns every comment (verified
+              # live: issue #2 answered identically with no params, limit=1
+              # page=1 and limit=1 page=2 - OTS-3636 re-review 2026-12-28), so
+              # a paged loop here never ends once an issue passes 50 comments.
+              return gitea('/repos/' + repo + '/issues/' + str(issue_number) + '/comments')
 
           def has_marker(issue_number, needle):
               return any(MARKER in (c.get('body') or '') and needle in (c.get('body') or '')
                          for c in list_comments(issue_number))
 
           def list_open_issues():
-              # Paged past Gitea's 50-item default page cap (blocker 4).
-              out, page = [], 1
+              # The ISSUES endpoint honours paging (unlike comments); still
+              # stop on a seen-set so a server quirk can never loop forever.
+              out, page, seen = [], 1, set()
               while True:
                   batch = gitea('/repos/' + repo + '/issues?state=open&type=issues&limit=50&page=' + str(page))
                   if not batch:
                       break
+                  ids = {i['number'] for i in batch}
+                  if ids <= seen:
+                      break
+                  seen |= ids
                   out.extend(batch)
                   if len(batch) < 50:
                       break
@@ -139,15 +138,6 @@ jobs:
           title = 'fork-image broken'
           alarm = [i for i in open_issues if (i['title'] or '') == title]
 
-          def report_alarm(body):
-              if alarm:
-                  gitea('/repos/' + repo + '/issues/' + str(alarm[0]['number']) + '/comments',
-                        {'body': body})
-                  print('Updated', title, '#' + str(alarm[0]['number']))
-              else:
-                  gitea('/repos/' + repo + '/issues', {'title': title, 'body': body})
-                  print('Opened "' + title + '".')
-
           tags = [t['name'] for t in github('/repos/' + gh_repo + '/tags?per_page=100')
                   if VERSION_RE.match(t['name'])]
           if not tags:
@@ -191,11 +181,28 @@ jobs:
               else:
                   print('Newest tag', newest, 'is green or too new; no alarm.')
           else:
-              body = (MARKER + ': ' + problem + '\n\nThis alarm closes itself when the '
-                      'newest tag builds green again.')
-              if alarm and any(body.splitlines()[0] in (c.get('body') or '')
-                               for c in list_comments(alarm[0]['number'])):
-                  print('Alarm already reported for this run; skipping.')
+              # Stable dedup key: tag + kind of problem, NEVER per-run detail
+              # like the age (it changes every 30-minute run, so the old
+              # first-line check saw a new alarm every time and the issue
+              # filled up - re-review blocker, OTS-3636 2026-12-28).
+              kind = ('has a failed Fork image run'
+                      if (runs and runs[0]['status'] == 'completed'
+                          and runs[0]['conclusion'] == 'failure')
+                      else 'has no Fork image run')
+              key = MARKER + ': ' + newest + ' ' + kind + '.'
+              body = (key + '\n' + problem
+                      + '\n\nThis alarm closes itself when the newest tag builds green again.')
+              if alarm:
+                  comments = list_comments(alarm[0]['number'])
+                  newest_body = (comments[-1].get('body') or '') if comments else ''
+                  if newest_body.splitlines()[0:1] == [key]:
+                      print('Alarm #' + str(alarm[0]['number'])
+                            + ' newest comment already carries this key; not commenting again.')
+                  else:
+                      gitea('/repos/' + repo + '/issues/' + str(alarm[0]['number']) + '/comments',
+                            {'body': body})
+                      print('Updated alarm #' + str(alarm[0]['number']) + '.')
               else:
-                  report_alarm(body)
+                  gitea('/repos/' + repo + '/issues', {'title': title, 'body': body})
+                  print('Opened "' + title + '".')
           PY
