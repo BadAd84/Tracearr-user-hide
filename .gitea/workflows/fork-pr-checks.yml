@@ -64,4 +64,8 @@ jobs:
           # upstream's 10s (server) and 5s (web) timeouts flake when two CI
           # jobs share the runner. --maxWorkers=4: see fork-sync.yml.
           pnpm --filter @tracearr/server exec vitest run --retry=1 --testTimeout=30000 --maxWorkers=4
-          pnpm --filter @tracearr/web exec vitest run --retry=1 --testTimeout=30000
+          # Web: same cap plus a 30 s hook timeout. On a loaded runner the web
+          # suite took 973-1077 s instead of ~450 s and different timing tests
+          # failed twice each (a debounce count, a 10 s beforeAll; OTS-4080 runs
+          # 6544 and 6584). Nothing is skipped.
+          pnpm --filter @tracearr/web exec vitest run --retry=1 --testTimeout=30000 --hookTimeout=30000 --maxWorkers=4

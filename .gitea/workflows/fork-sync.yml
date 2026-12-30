@@ -441,7 +441,11 @@ jobs:
           # on the retry too (OTS-4062 runs 6458 and 6481). Fewer concurrent
           # workers keeps the test in the run, unskipped.
           pnpm --filter @tracearr/server exec vitest run --retry=1 --testTimeout=30000 --maxWorkers=4
-          pnpm --filter @tracearr/web exec vitest run --retry=1 --testTimeout=30000
+          # Web: same cap plus a 30 s hook timeout. On a loaded runner the web
+          # suite took 973-1077 s instead of ~450 s and different timing tests
+          # failed twice each (a debounce count, a 10 s beforeAll; OTS-4080 runs
+          # 6544 and 6584). Nothing is skipped.
+          pnpm --filter @tracearr/web exec vitest run --retry=1 --testTimeout=30000 --hookTimeout=30000 --maxWorkers=4
 
       - name: Prepare the push hook (the gates already ran)
         if: steps.plan.outputs.gate == 'true'
