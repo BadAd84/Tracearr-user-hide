@@ -91,6 +91,11 @@ jobs:
     container:
       image: catthehacker/ubuntu:act-latest
       options: --init --user 1001:1001
+    # Inside a job container the default step shell is sh (dash here), not
+    # bash; the steps use bash arrays and pipefail.
+    defaults:
+      run:
+        shell: bash
     env:
       UPSTREAM: https://github.com/connorgallopo/Tracearr.git
       HOME: /tmp/home
