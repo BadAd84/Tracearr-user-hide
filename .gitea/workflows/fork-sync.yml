@@ -11,22 +11,38 @@
 #     engineer has pushed a resolution, the bot leaves the branch alone and
 #     just keeps the "Upstream sync conflict: <tag>" issue open (one per tag,
 #     even if the branch push failed). The Gitea gateway turns it into a
-#     Multica issue; a Senior signs off before anything lands on main or
-#     GitHub (OTS-3636).
-#   - Already merged: verify GitHub is in step with Gitea (main + tag); a
-#    mismatch fails the run and feeds the alarm - no silent "recovered" while
-#    GitHub lags, and no automatic catch-up push (that needs a Senior).
+#     Multica issue; a Senior signs off before it is merged and tagged on
+#     Gitea main (OTS-3636). Nobody pushes it to GitHub by hand: the next run
+#     finds it already merged and publishes it (below).
+#   - Already merged (typically a Senior-resolved conflict merged to Gitea
+#     main): compare GitHub with Gitea (main + tag). In step: nothing to do.
+#     GitHub behind: publish the catch-up automatically (Adam, 2026-12-30,
+#     OTS-4080) - but only when GitHub main is an ancestor of Gitea main
+#     (fast-forward only, never a force push) and GitHub has no different
+#     copy of the tag. Then the same full gates as the clean path run on that
+#     exact Gitea main SHA, and only when they are green are main and the tag
+#     pushed to GitHub. Not a fast-forward, a moved tag, a missing Gitea tag
+#     or red gates fail the run and feed the alarm instead.
 #   - Any failure: open or update exactly one "fork-sync broken" issue; the
 #     next run that actually lands the tag (or finds it landed with GitHub in
-#     step) closes it again (recovery note + link). A conflict run is a
-#     successful run of this job but lands nothing, so it never closes the
-#     alarm.
+#     step, or publishes the catch-up) closes it again (recovery note + link).
+#     A conflict run is a successful run of this job but lands nothing, so it
+#     never closes the alarm.
 #
 # Dry runs: a run that is not on the default branch, or one dispatched with
 # dry_run=true, never pushes for real (git push --dry-run evidence instead)
 # and only accepts vTEST-* tags, so a stray dispatch can never merge or push
 # a real release. Test issues opened by a dry run are titled "webhook test: ..."
-# so the Gitea issue intake skips them.
+# so the Gitea issue intake skips them. To test the catch-up path, dispatch a
+# dry run whose upstream_sha is already in main and set inject_github to "lag"
+# (GitHub main simulated one commit behind Gitea main) or "diverged" (GitHub
+# main simulated as a commit Gitea main does not contain).
+#
+# Non-root (OTS-4080): the job runs in a container as uid 1001 under an init
+# process (docker --init), like ots/multica's fork-sync. As uid 0 permission
+# bits do not bind, so upstream tests that make a folder unwritable
+# (backupFiles.test.ts, basemapDownload.test.ts) fail and every clean merge
+# would go red for a reason unrelated to the code. Nothing is skipped.
 #
 # The shared runner runs two jobs at a time, and two concurrent test suites
 # flake each other (load-sensitive timeouts and debounce assertions, runs
@@ -60,18 +76,41 @@ on:
         description: 'Dry-run tests only: "gates" fails the gate step on purpose to prove the alarm path'
         required: false
         type: string
+      inject_github:
+        description: 'Dry-run tests only, tag already merged: "lag" simulates GitHub main one commit behind Gitea main, "diverged" simulates a GitHub main that is not a fast-forward'
+        required: false
+        type: string
 
 jobs:
   sync:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # `docker` is the large-runner label (the one ots/multica's fork-sync
+    # uses). The job runs as an unprivileged user under an init process; see
+    # "Non-root" in the header.
+    runs-on: docker
+    timeout-minutes: 90
+    container:
+      image: catthehacker/ubuntu:act-latest
+      options: --init --user 1001:1001
     env:
       UPSTREAM: https://github.com/connorgallopo/Tracearr.git
+      HOME: /tmp/home
+      RUNNER_TOOL_CACHE: /tmp/hostedtoolcache
+      AGENT_TOOLSDIRECTORY: /tmp/hostedtoolcache
+      CI: 'true'
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           token: ${{ secrets.FORK_CI_TOKEN }}
+
+      - name: Confirm the job runs unprivileged under an init process
+        run: |
+          set -euo pipefail
+          echo "uid=$(id -u) gid=$(id -g) pid1=$(cat /proc/1/comm)"
+          if [ "$(id -u)" -eq 0 ]; then
+            echo "::error::This job must not run as root: the chmod-based upstream tests cannot fail as uid 0."
+            exit 1
+          fi
 
       - name: Resolve sync mode and tag
         id: mode
@@ -80,6 +119,7 @@ jobs:
           tag_input='${{ inputs.tag }}'
           sha_input='${{ inputs.upstream_sha }}'
           dry_input='${{ inputs.dry_run }}'
+          inject_input='${{ inputs.inject_github }}'
           ref='${{ github.ref_name }}'
           # Off the default branch always means dry run: a run that is not on
           # main must never push anywhere for real. An empty ref falls back to
@@ -92,7 +132,18 @@ jobs:
           else
             dry=false
           fi
-          echo "mode: ref=$ref dry=$dry tag_input=$tag_input sha_input=$sha_input"
+          echo "mode: ref=$ref dry=$dry tag_input=$tag_input sha_input=$sha_input inject_github=$inject_input"
+          case "$inject_input" in
+            '') ;;
+            lag|diverged)
+              if [ "$dry" != 'true' ]; then
+                echo "inject_github is for dry runs only; a real run always reads GitHub's real refs."
+                echo "param_error=true" >> "$GITHUB_OUTPUT"
+                exit 1
+              fi ;;
+            *) echo "inject_github must be empty, lag or diverged, got: $inject_input"
+               echo "param_error=true" >> "$GITHUB_OUTPUT"; exit 1 ;;
+          esac
           if [ -n "$tag_input" ]; then
             tag="$tag_input"
           elif [ "$dry" = 'true' ]; then
@@ -141,53 +192,113 @@ jobs:
           tag='${{ steps.mode.outputs.tag }}'
           if git merge-base --is-ancestor "refs/upstream/$tag" HEAD; then
             echo "already=true" >> "$GITHUB_OUTPUT"
-            echo "Upstream $tag is already contained in main; nothing to do."
+            echo "Upstream $tag is already contained in main; no merge. Checking that GitHub is in step."
           else
             echo "already=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Verify GitHub is in step with Gitea (real runs, tag already merged)
+      - name: Compare GitHub with Gitea and plan a catch-up (tag already merged)
         id: ghcheck
-        if: >-
-          steps.state.outputs.already == 'true' &&
-          steps.mode.outputs.dry_run != 'true'
+        if: steps.state.outputs.already == 'true'
         env:
           GH_PUBLISH_TOKEN: ${{ secrets.GH_PUBLISH_TOKEN }}
           GH_PUBLISH_REPO: https://github.com/BadAd84/Tracearr-user-hide.git
+          TAG: ${{ steps.mode.outputs.tag }}
+          DRY: ${{ steps.mode.outputs.dry_run }}
+          INJECT: ${{ inputs.inject_github }}
         run: |
           set -euo pipefail
-          tag='${{ steps.mode.outputs.tag }}'
-          # Review blocker 3 (OTS-3636): when main already contains the
-          # upstream tag, the old flow closed any alarm as "recovered" without
-          # looking at GitHub - so a failed publish or an expired token left
-          # GitHub behind forever, silently "recovered". Compare both remotes
-          # on every real already-merged pass: on a mismatch, fail the run so
-          # the fork-sync broken alarm opens/updates and is never reported as
-          # recovered. No automatic catch-up push here: publishes to the
-          # public repo are gated on a Senior/owner (a catch-up would go out
-          # without Adam's approval - see the EM note on OTS-3636); the lag
-          # stays loud until someone pushes.
+          tag="$TAG"
+          # When main already contains the upstream tag - most often because a
+          # Senior resolved a conflict and merged it to Gitea main - GitHub
+          # still has to catch up. Publishing is automatic (Adam, 2026-12-30,
+          # OTS-4080), within limits that keep it safe without a person:
+          #   - fast-forward only: GitHub main must be an ancestor of Gitea
+          #     main, and no push in this job ever forces;
+          #   - a tag already on GitHub is never moved;
+          #   - the full gates run on this exact Gitea main SHA first (the
+          #     steps below), and the push only happens when they are green.
+          # Anything else fails this step, which feeds the fork-sync broken
+          # alarm - GitHub lagging is never reported as recovered.
+          fail() {
+            echo "reason=$1" >> "$GITHUB_OUTPUT"
+            echo "::error::$1"
+            exit 1
+          }
           git config --local credential."https://github.com".helper '!f() { echo "username=x-access-token"; echo "password=$GH_PUBLISH_TOKEN"; }; f'
           git remote add publish "$GH_PUBLISH_REPO" 2>/dev/null || git remote set-url publish "$GH_PUBLISH_REPO"
-          gitea_main=$(git ls-remote origin refs/heads/main | cut -f1)
+
+          git fetch -q --no-tags origin '+refs/heads/main:refs/remotes/origin/main' ||
+            fail "Could not fetch Gitea main."
+          gitea_main=$(git rev-parse refs/remotes/origin/main)
+          if [ "$DRY" = 'true' ]; then
+            # vTEST-* tags never exist on Gitea: stand in for the tag a Senior
+            # puts on Gitea main, so the tag half of the plan is exercised.
+            git tag -f "$tag" "$gitea_main" >/dev/null
+            gitea_tag=$(git rev-parse "refs/tags/$tag")
+            echo "Dry run: simulated Gitea tag $tag at Gitea main $gitea_main."
+          else
+            gitea_tag=$(git ls-remote origin "refs/tags/$tag" | cut -f1)
+            [ -n "$gitea_tag" ] || fail "Gitea main contains upstream $tag but Gitea has no tag $tag; tag the merge on Gitea (a Senior step) so the release can be published."
+            git fetch -q --no-tags origin "+refs/tags/$tag:refs/tags/$tag"
+          fi
+          git merge-base --is-ancestor "$gitea_tag^{commit}" "$gitea_main" ||
+            fail "Gitea tag $tag ($gitea_tag) is not contained in Gitea main ($gitea_main); refusing to publish it."
+
           gh_main=$(git ls-remote publish refs/heads/main | cut -f1)
-          gitea_tag=$(git ls-remote origin "refs/tags/$tag" | cut -f1)
           gh_tag=$(git ls-remote publish "refs/tags/$tag" | cut -f1)
-          reason=''
-          [ -n "$gitea_main" ] || { echo "::error::Gitea main ref missing?"; exit 1; }
-          if [ "$gitea_main" != "$gh_main" ]; then
-            reason="GitHub main ($gh_main) != Gitea main ($gitea_main)"
+          [ -n "$gh_main" ] || fail "Could not read GitHub main (token or network?)."
+          case "$INJECT" in
+            lag)
+              gh_main=$(git rev-parse "$gitea_main^1")
+              echo "::warning::Dry run, INJECTED: GitHub main simulated one commit behind Gitea main ($gh_main = $gitea_main^1)."
+              ;;
+            diverged)
+              gh_main=$(GIT_AUTHOR_NAME=inject GIT_AUTHOR_EMAIL=inject@invalid GIT_COMMITTER_NAME=inject GIT_COMMITTER_EMAIL=inject@invalid \
+                git commit-tree "$gitea_main^{tree}" -p "$gitea_main^1" -m 'Injected divergence (dry run)')
+              echo "::warning::Dry run, INJECTED: GitHub main simulated as $gh_main, a commit Gitea main does not contain."
+              ;;
+            *)
+              if [ "$gh_main" != "$gitea_main" ]; then
+                git fetch -q --no-tags publish "+refs/heads/main:refs/publish/main" ||
+                  fail "Could not fetch GitHub main ($gh_main) to check for a fast-forward."
+              fi
+              ;;
+          esac
+          echo "Gitea: main $gitea_main, tag $tag $gitea_tag"
+          echo "GitHub: main $gh_main, tag $tag ${gh_tag:-(absent)}"
+
+          if [ -n "$gh_tag" ] && [ "$gh_tag" != "$gitea_tag" ]; then
+            fail "GitHub tag $tag ($gh_tag) differs from Gitea tag $tag ($gitea_tag); a published tag is never moved, so this needs a person."
           fi
-          if [ "$gitea_tag" != "$gh_tag" ]; then
-            [ -z "$reason" ] || reason="$reason; "
-            reason="${reason}GitHub tag $tag ($gh_tag) != Gitea tag $tag ($gitea_tag)"
+          push_main=false
+          push_tag=false
+          if [ "$gh_main" != "$gitea_main" ]; then
+            git merge-base --is-ancestor "$gh_main" "$gitea_main" ||
+              fail "GitHub main ($gh_main) is not an ancestor of Gitea main ($gitea_main): not a fast-forward, and this job never force-pushes. Reconcile GitHub by hand."
+            push_main=true
           fi
-          if [ -n "$reason" ]; then
-            echo "reason=$reason" >> "$GITHUB_OUTPUT"
-            echo "::error::GitHub is not in step with Gitea: $reason Failing this run so the fork-sync broken alarm reports it; no auto-catch-up push."
-            exit 1
+          [ -n "$gh_tag" ] || push_tag=true
+          if [ "$push_main" = false ] && [ "$push_tag" = false ]; then
+            echo "catchup=false" >> "$GITHUB_OUTPUT"
+            echo "GitHub matches Gitea (main $(git rev-parse --short "$gitea_main"), tag $tag at $(git rev-parse --short "$gitea_tag")); nothing to publish."
+            exit 0
           fi
-          echo "GitHub matches Gitea (main $(git rev-parse --short "$gh_main"), tag $tag at $(git rev-parse --short "$gh_tag"))."
+          {
+            echo "catchup=true"
+            echo "publish_sha=$gitea_main"
+            echo "gh_main=$gh_main"
+            echo "push_main=$push_main"
+            echo "push_tag=$push_tag"
+          } >> "$GITHUB_OUTPUT"
+          echo "GitHub lags Gitea: catch-up planned (push main: $push_main, push tag: $push_tag)."
+          if [ "$push_main" = true ]; then
+            echo "Fast-forward $gh_main..$gitea_main ($(git rev-list --count "$gh_main..$gitea_main") commits):"
+            git log --oneline --first-parent "$gh_main..$gitea_main" | head -20
+          fi
+          # Gate the exact SHA that will be published.
+          git checkout -q --detach "$gitea_main"
+          echo "Checked out Gitea main $gitea_main for the gates."
 
       - name: Merge the upstream tag
         id: merge
@@ -263,17 +374,32 @@ jobs:
             exit 1
           fi
 
+      - name: Decide whether the gates run
+        id: plan
+        if: steps.merge.outputs.merged == 'true' || steps.ghcheck.outputs.catchup == 'true'
+        run: |
+          set -euo pipefail
+          if [ '${{ steps.merge.outputs.merged }}' = 'true' ]; then
+            echo "Gating the clean merge of upstream ${{ steps.mode.outputs.tag }} at $(git rev-parse HEAD)."
+          else
+            echo "Gating the GitHub catch-up: Gitea main ${{ steps.ghcheck.outputs.publish_sha }} (HEAD $(git rev-parse HEAD))."
+            [ "$(git rev-parse HEAD)" = '${{ steps.ghcheck.outputs.publish_sha }}' ] ||
+              { echo "::error::HEAD is not the SHA planned for publishing; refusing to gate a different tree."; exit 1; }
+          fi
+          echo "gate=true" >> "$GITHUB_OUTPUT"
+
       - uses: pnpm/action-setup@v4
-        if: steps.merge.outputs.merged == 'true'
+        if: steps.plan.outputs.gate == 'true'
 
       - uses: actions/setup-node@v4
-        if: steps.merge.outputs.merged == 'true'
+        if: steps.plan.outputs.gate == 'true'
         with:
           node-version: 26
 
       - name: Simulated gate failure (dry-run tests only)
+        id: force_fail
         if: >-
-          steps.merge.outputs.merged == 'true' &&
+          steps.plan.outputs.gate == 'true' &&
           steps.mode.outputs.dry_run == 'true' &&
           inputs.force_failure == 'gates'
         run: |
@@ -281,7 +407,7 @@ jobs:
           exit 1
 
       - name: Fetch the private fork-test suite
-        if: steps.merge.outputs.merged == 'true'
+        if: steps.plan.outputs.gate == 'true'
         run: |
           git clone --depth 1 "https://tracearr-ci:${{ secrets.FORK_CI_TOKEN }}@gitea.ots-int.net/Adam/tracearr-fork-private.git" /tmp/private
           mkdir -p apps/server/src/fork/__tests__
@@ -289,8 +415,10 @@ jobs:
 
       - name: Verify (gates)
         id: gates
-        if: steps.merge.outputs.merged == 'true'
+        if: steps.plan.outputs.gate == 'true'
         run: |
+          set -euo pipefail
+          echo "Gates run as uid=$(id -u) (non-root; see the header)."
           pnpm install --frozen-lockfile
           pnpm lint
           pnpm typecheck
@@ -302,8 +430,35 @@ jobs:
           # load spike). 30 s gives 30x headroom against load while still
           # catching real hangs; --retry=1 rides out the rest. Same rationale
           # in fork-pr-checks.yml.
-          pnpm --filter @tracearr/server exec vitest run --retry=1 --testTimeout=30000
+          # --maxWorkers=4 on the server suite: basemapDownload.test.ts cuts a
+          # socket 10 ms after a write and counts the bytes re-sent; with every
+          # worker starting at once on the shared runner it failed the same way
+          # on the retry too (OTS-4062 runs 6458 and 6481). Fewer concurrent
+          # workers keeps the test in the run, unskipped.
+          pnpm --filter @tracearr/server exec vitest run --retry=1 --testTimeout=30000 --maxWorkers=4
           pnpm --filter @tracearr/web exec vitest run --retry=1 --testTimeout=30000
+
+      - name: Prepare the push hook (the gates already ran)
+        if: steps.plan.outputs.gate == 'true'
+        # pnpm install ran husky, so every git push below runs .husky/pre-push,
+        # which re-runs typecheck, test:unit and lint without the CI retry and
+        # timeout settings - a second, slower chance for a load flake on a tree
+        # the gates just passed. Keep the rest of the hook (the stable-tag
+        # Chart.yaml guard and translations:check); idea from OTS-4062.
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/ci-hooks
+          grep -vxE 'pnpm (typecheck|test:unit|lint)' .husky/pre-push > /tmp/ci-hooks/pre-push.body
+          grep -q 'Chart.yaml' /tmp/ci-hooks/pre-push.body ||
+            { echo "::error::.husky/pre-push lost its Chart.yaml guard; refusing to push without it."; exit 1; }
+          if grep -qxE 'pnpm (typecheck|test:unit|lint)' /tmp/ci-hooks/pre-push.body; then
+            echo "::error::filtering the push hook failed"; exit 1
+          fi
+          # Same invocation as husky's runner: sh -e on the hook body.
+          printf '#!/bin/sh\nexec sh -e /tmp/ci-hooks/pre-push.body "$@"\n' > /tmp/ci-hooks/pre-push
+          chmod 0755 /tmp/ci-hooks/pre-push
+          echo "Push hook in use (gates already ran on this tree):"
+          cat /tmp/ci-hooks/pre-push.body
 
       - name: Push main and the tag to Gitea
         id: push_gitea
@@ -322,9 +477,9 @@ jobs:
           git tag "$tag" HEAD
           if git ls-remote --tags origin "refs/tags/$tag" | grep -q "refs/tags/$tag"; then
             echo "Tag $tag already on Gitea; pushing main only."
-            git push origin HEAD:main
+            git -c core.hooksPath=/tmp/ci-hooks push origin HEAD:main
           else
-            git push origin HEAD:main "refs/tags/$tag"
+            git -c core.hooksPath=/tmp/ci-hooks push origin HEAD:main "refs/tags/$tag"
           fi
 
       - name: Push main and the tag to GitHub
@@ -346,9 +501,9 @@ jobs:
           git tag -f "$tag" HEAD
           if git ls-remote --tags publish "refs/tags/$tag" | grep -q "refs/tags/$tag"; then
             echo "Tag $tag already on GitHub; pushing main only."
-            git push publish HEAD:main
+            git -c core.hooksPath=/tmp/ci-hooks push publish HEAD:main
           else
-            git push publish HEAD:main "refs/tags/$tag"
+            git -c core.hooksPath=/tmp/ci-hooks push publish HEAD:main "refs/tags/$tag"
           fi
           echo "GitHub publish done; the tag push starts the Fork image build."
 
@@ -364,12 +519,63 @@ jobs:
           tag='${{ steps.mode.outputs.tag }}'
           git tag "$tag" HEAD
           echo '== git push --dry-run origin (Gitea: main + tag) =='
-          git push --dry-run origin HEAD:main "refs/tags/$tag"
+          git -c core.hooksPath=/tmp/ci-hooks push --dry-run origin HEAD:main "refs/tags/$tag"
           echo '== git push --dry-run publish (GitHub: main + tag) =='
           git config --local credential."https://github.com".helper '!f() { echo "username=x-access-token"; echo "password=$GH_PUBLISH_TOKEN"; }; f'
           git remote add publish "$GH_PUBLISH_REPO"
-          git push --dry-run publish HEAD:main "refs/tags/$tag"
+          git -c core.hooksPath=/tmp/ci-hooks push --dry-run publish HEAD:main "refs/tags/$tag"
           echo 'Dry-run pushes resolved cleanly: a real run would fast-forward main and add the tag on both remotes.'
+
+      - name: Publish the catch-up to GitHub (fast-forward main, then the tag)
+        id: push_catchup
+        if: >-
+          steps.ghcheck.outputs.catchup == 'true' &&
+          steps.mode.outputs.dry_run != 'true' &&
+          steps.gates.outcome == 'success'
+        env:
+          GH_PUBLISH_TOKEN: ${{ secrets.GH_PUBLISH_TOKEN }}
+          TAG: ${{ steps.mode.outputs.tag }}
+          SHA: ${{ steps.ghcheck.outputs.publish_sha }}
+          PUSH_MAIN: ${{ steps.ghcheck.outputs.push_main }}
+          PUSH_TAG: ${{ steps.ghcheck.outputs.push_tag }}
+        run: |
+          set -euo pipefail
+          # Same push as the clean path's "Push main and the tag to GitHub":
+          # main first, then the tag, in one command, through the token's
+          # credential helper (set up by the compare step). No --force: if
+          # GitHub moved since the compare, GitHub refuses the non-fast-forward
+          # and this step fails into the alarm.
+          refspecs=()
+          [ "$PUSH_MAIN" != 'true' ] || refspecs+=("$SHA:refs/heads/main")
+          [ "$PUSH_TAG" != 'true' ] || refspecs+=("refs/tags/$TAG:refs/tags/$TAG")
+          echo "Publishing to GitHub: ${refspecs[*]}"
+          git -c core.hooksPath=/tmp/ci-hooks push publish "${refspecs[@]}"
+          gh_main=$(git ls-remote publish refs/heads/main | cut -f1)
+          [ "$gh_main" = "$SHA" ] ||
+            { echo "::error::GitHub main is $gh_main after the push, expected $SHA"; exit 1; }
+          echo "GitHub catch-up done (main $SHA, tag $TAG); the tag push starts the Fork image build."
+
+      - name: Dry-run catch-up publish (evidence only, nothing pushed)
+        if: >-
+          steps.ghcheck.outputs.catchup == 'true' &&
+          steps.mode.outputs.dry_run == 'true' &&
+          steps.gates.outcome == 'success'
+        env:
+          GH_PUBLISH_TOKEN: ${{ secrets.GH_PUBLISH_TOKEN }}
+          TAG: ${{ steps.mode.outputs.tag }}
+          SHA: ${{ steps.ghcheck.outputs.publish_sha }}
+          GH_MAIN: ${{ steps.ghcheck.outputs.gh_main }}
+          PUSH_MAIN: ${{ steps.ghcheck.outputs.push_main }}
+          PUSH_TAG: ${{ steps.ghcheck.outputs.push_tag }}
+        run: |
+          set -euo pipefail
+          refspecs=()
+          [ "$PUSH_MAIN" != 'true' ] || refspecs+=("$SHA:refs/heads/main")
+          [ "$PUSH_TAG" != 'true' ] || refspecs+=("refs/tags/$TAG:refs/tags/$TAG")
+          echo "WOULD PUSH to GitHub after green gates: main $GH_MAIN -> $SHA (fast-forward: $PUSH_MAIN), tag $TAG (new: $PUSH_TAG)."
+          echo "== git push --dry-run publish ${refspecs[*]} (against GitHub's real refs) =="
+          git -c core.hooksPath=/tmp/ci-hooks push --dry-run publish "${refspecs[@]}"
+          echo 'Dry-run catch-up resolved cleanly: a real run would publish this to GitHub now.'
 
       - name: Open or update the conflict issue
         if: always() && steps.merge.outputs.conflicted == 'true'
@@ -458,8 +664,11 @@ jobs:
               '- Push fixes to the `agent/sync-' + tag + '` branch (force-push allowed there) '
               'and post the branch, full SHA and gate output on the Multica issue. '
               '**No Gitea PRs.**\n'
-              '- **A Senior must sign off before anything is merged to `main`, tagged, or '
-              'pushed to GitHub (`BadAd84/Tracearr-user-hide`).**\n'
+              '- **A Senior must sign off before anything is merged to `main` or tagged.** '
+              'After the Senior merges to Gitea `main` and tags `' + tag + '` there, the next '
+              'fork-sync run publishes it to GitHub (`BadAd84/Tracearr-user-hide`) by itself: '
+              'fast-forward only, after the full gates pass on that exact `main`. Do not push '
+              'to GitHub by hand.\n'
           )
           api('/repos/' + repo + '/issues', {'title': title, 'body': body})
           print('Opened issue "' + title + '".')
@@ -534,6 +743,8 @@ jobs:
           S_PUSH_GITEA: ${{ steps.push_gitea.outcome }}
           S_PUSH_GITHUB: ${{ steps.push_github.outcome }}
           S_GHCHECK: ${{ steps.ghcheck.outcome }}
+          S_FORCE_FAIL: ${{ steps.force_fail.outcome }}
+          S_PUSH_CATCHUP: ${{ steps.push_catchup.outcome }}
         run: |
           python3 - <<'PY'
           import json, os, urllib.request
@@ -584,10 +795,12 @@ jobs:
           phase = 'setup'
           for env_name, name in (('S_MERGE', 'merge'),
                                  ('S_CAPTURE', 'conflict capture'),
+                                 ('S_GHCHECK', 'GitHub-lag check'),
+                                 ('S_FORCE_FAIL', 'gates'),
                                  ('S_GATES', 'gates'),
                                  ('S_PUSH_GITEA', 'push to Gitea'),
                                  ('S_PUSH_GITHUB', 'push to GitHub'),
-                                 ('S_GHCHECK', 'GitHub-lag check')):
+                                 ('S_PUSH_CATCHUP', 'catch-up push to GitHub')):
               if os.environ.get(env_name) == 'failure':
                   phase = name
                   break
@@ -636,7 +849,8 @@ jobs:
         # a standing "fork-sync broken" alarm and claim "completed the sync"
         # when nothing was synced. Same guard as the superseded-close step: only
         # a run that actually landed the tag (merged) or found it already
-        # landed (and GitHub in step, blocker 3) may report a recovery.
+        # landed (and GitHub in step, blocker 3, or caught up by this run's
+        # gated fast-forward publish, OTS-4080) may report a recovery.
         if: >-
           success() &&
           steps.mode.outputs.dry_run != 'true' &&
@@ -645,6 +859,8 @@ jobs:
           FORK_CI_TOKEN: ${{ secrets.FORK_CI_TOKEN }}
           TAG: ${{ steps.mode.outputs.tag }}
           ALREADY: ${{ steps.state.outputs.already }}
+          CATCHUP: ${{ steps.ghcheck.outputs.catchup }}
+          PUBLISH_SHA: ${{ steps.ghcheck.outputs.publish_sha }}
         run: |
           python3 - <<'PY'
           import json, os, urllib.request
@@ -681,10 +897,15 @@ jobs:
               print('No open "' + title + '" issue; nothing to close.')
               raise SystemExit(0)
           n = existing[0]['number']
-          outcome = ('found main already contained upstream ' + os.environ.get('TAG', '?')
-                     + ' and GitHub in step with Gitea'
-                     if os.environ.get('ALREADY') == 'true'
-                     else 'completed the sync of ' + os.environ.get('TAG', '?'))
+          if os.environ.get('CATCHUP') == 'true':
+              outcome = ('passed the gates on Gitea main ' + os.environ.get('PUBLISH_SHA', '?')
+                         + ' and published it and ' + os.environ.get('TAG', '?')
+                         + ' to GitHub (fast-forward catch-up)')
+          elif os.environ.get('ALREADY') == 'true':
+              outcome = ('found main already contained upstream ' + os.environ.get('TAG', '?')
+                         + ' and GitHub in step with Gitea')
+          else:
+              outcome = 'completed the sync of ' + os.environ.get('TAG', '?')
           api('/repos/' + repo + '/issues/' + str(n) + '/comments',
               {'body': 'Recovered: run ' + run_url + ' ' + outcome
                        + ' without errors. Closing this alarm.'})

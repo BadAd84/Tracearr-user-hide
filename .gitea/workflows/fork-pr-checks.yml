@@ -16,8 +16,19 @@ on:
 
 jobs:
   checks:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Same runner and container as fork-sync.yml: the gates run as an
+    # unprivileged user under an init process (OTS-4080). As uid 0 the
+    # upstream chmod-based tests (backupFiles, basemapDownload) cannot pass.
+    runs-on: docker
+    timeout-minutes: 90
+    container:
+      image: catthehacker/ubuntu:act-latest
+      options: --init --user 1001:1001
+    env:
+      HOME: /tmp/home
+      RUNNER_TOOL_CACHE: /tmp/hostedtoolcache
+      AGENT_TOOLSDIRECTORY: /tmp/hostedtoolcache
+      CI: 'true'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,11 +49,14 @@ jobs:
 
       - name: Verify
         run: |
+          set -euo pipefail
+          echo "uid=$(id -u) pid1=$(cat /proc/1/comm)"
+          [ "$(id -u)" -ne 0 ] || { echo "::error::The gates must not run as root."; exit 1; }
           pnpm install --frozen-lockfile
           pnpm lint
           pnpm typecheck
           # --retry=1 --testTimeout=30000 for the same reason as fork-sync.yml:
           # upstream's 10s (server) and 5s (web) timeouts flake when two CI
-          # jobs share the runner.
-          pnpm --filter @tracearr/server exec vitest run --retry=1 --testTimeout=30000
+          # jobs share the runner. --maxWorkers=4: see fork-sync.yml.
+          pnpm --filter @tracearr/server exec vitest run --retry=1 --testTimeout=30000 --maxWorkers=4
           pnpm --filter @tracearr/web exec vitest run --retry=1 --testTimeout=30000
