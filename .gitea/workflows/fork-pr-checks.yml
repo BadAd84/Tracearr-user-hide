@@ -19,7 +19,7 @@ jobs:
     # Same runner and container as fork-sync.yml: the gates run as an
     # unprivileged user under an init process (OTS-4080). As uid 0 the
     # upstream chmod-based tests (backupFiles, basemapDownload) cannot pass.
-    runs-on: docker
+    runs-on: docker-build
     timeout-minutes: 90
     container:
       image: catthehacker/ubuntu:act-latest

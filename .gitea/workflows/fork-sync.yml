@@ -86,7 +86,7 @@ jobs:
     # `docker` is the large-runner label (the one ots/multica's fork-sync
     # uses). The job runs as an unprivileged user under an init process; see
     # "Non-root" in the header.
-    runs-on: docker
+    runs-on: docker-build
     timeout-minutes: 90
     container:
       image: catthehacker/ubuntu:act-latest
