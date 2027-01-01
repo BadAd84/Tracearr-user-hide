@@ -83,10 +83,11 @@ on:
 
 jobs:
   sync:
-    # `docker` is the large-runner label (the one ots/multica's fork-sync
-    # uses). The job runs as an unprivileged user under an init process; see
-    # "Non-root" in the header.
-    runs-on: docker-build
+    # `large` is the socket-free CT107 large-runner label (the one ots/multica's
+    # fork-sync uses, OTS-4370): the gates need memory, not a docker daemon, so
+    # they stay off CT117's shared docker-build slots. The job runs as an
+    # unprivileged user under an init process; see "Non-root" in the header.
+    runs-on: large
     timeout-minutes: 90
     container:
       image: catthehacker/ubuntu:act-latest
